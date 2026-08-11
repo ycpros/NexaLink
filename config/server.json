@@ -1,0 +1,19 @@
+{
+  "listenAddr": "0.0.0.0",
+  "tcpPort": 9000,
+  "udpPort": 9001,
+  "workerThreads": 0,
+  "maxConnections": 2048,
+  "heartbeatIntervalSec": 3,
+  "heartbeatTimeoutSec": 10,
+  "maxPacketBytes": 8388608,
+  "crcFailureKick": false,
+  "parseFailureKickThreshold": 10,
+  "messageLineRateLimit": 100,
+  "recordMessagePayload": false,
+  "log": {
+    "level": "info",
+    "fileMaxSizeMB": 128,
+    "fileMaxCount": 30
+  }
+}

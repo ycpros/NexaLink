@@ -1,0 +1,5 @@
+{
+  "groups": ["SIM", "RADAR", "DISPLAY"],
+  "defaultAction": "drop",
+  "rules": []
+}

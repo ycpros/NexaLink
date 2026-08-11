@@ -1,0 +1,99 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base-windows",
+      "hidden": true,
+      "displayName": "Windows 基座",
+      "description": "Windows 公共配置：Qt 路径经 QT_ROOT 环境变量覆盖，未设置时由 cmake/QtDetect.cmake 自动探测",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT}"
+      }
+    },
+    {
+      "name": "windows-ninja-debug",
+      "inherits": ["base-windows"],
+      "displayName": "Windows MSVC Debug (Ninja)",
+      "description": "命令行快速构建（Ninja）。需在 VS2022 x64 开发者命令行（vcvars64）环境中运行",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-ninja-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "windows-ninja-release",
+      "inherits": ["base-windows"],
+      "displayName": "Windows MSVC Release (Ninja)",
+      "description": "命令行快速构建（Ninja）。需在 VS2022 x64 开发者命令行（vcvars64）环境中运行",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-ninja-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-vs2022-debug",
+      "inherits": ["base-windows"],
+      "displayName": "Windows MSVC Debug (VS2022)",
+      "description": "Visual Studio 2022 生成器：无需 vcvars（CMake 自动定位 VS），产出 .sln 供 IDE 使用",
+      "generator": "Visual Studio 17 2022",
+      "binaryDir": "${sourceDir}/build/windows-vs2022-debug",
+      "architecture": { "value": "x64" }
+    },
+    {
+      "name": "windows-vs2022-release",
+      "inherits": ["base-windows"],
+      "displayName": "Windows MSVC Release (VS2022)",
+      "description": "Visual Studio 2022 生成器：无需 vcvars（CMake 自动定位 VS），产出 .sln 供 IDE 使用",
+      "generator": "Visual Studio 17 2022",
+      "binaryDir": "${sourceDir}/build/windows-vs2022-release",
+      "architecture": { "value": "x64" }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "build-windows-ninja-debug",
+      "configurePreset": "windows-ninja-debug"
+    },
+    {
+      "name": "build-windows-ninja-release",
+      "configurePreset": "windows-ninja-release"
+    },
+    {
+      "name": "build-windows-vs2022-debug",
+      "configurePreset": "windows-vs2022-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "build-windows-vs2022-release",
+      "configurePreset": "windows-vs2022-release",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "test-windows-ninja-debug",
+      "configurePreset": "windows-ninja-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "test-windows-ninja-release",
+      "configurePreset": "windows-ninja-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "test-windows-vs2022-debug",
+      "configurePreset": "windows-vs2022-debug",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "test-windows-vs2022-release",
+      "configurePreset": "windows-vs2022-release",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

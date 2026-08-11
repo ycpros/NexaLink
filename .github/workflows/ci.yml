@@ -1,0 +1,60 @@
+# CI：配置 → 构建 → ctest 全链路。
+# MVP 期间只跑 Windows job（spec「Out of Scope」：CI matrix 写好先只跑 Windows）；
+# Linux job 已写好（跨平台纪律的天然检查器），MVP 验收后去掉 if: false 即开启。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # ---- Windows job（启用）----
+  # Qt 经 aqtinstall 装到 C:\Qt（默认布局，cmake/QtDetect.cmake 探测列表命中）；
+  # Ninja preset 需要 MSVC 环境，经 msvc-dev-cmd 加载 vcvars64。
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 加载 VS2022 开发者命令行环境
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: 安装 Qt 6.8.3（aqtinstall，含 Core/Gui/Widgets/Test）
+        run: |
+          python -m pip install --upgrade aqtinstall
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64
+
+      - name: 配置（Ninja Release preset）
+        run: cmake --preset windows-ninja-release
+
+      - name: 构建（ZLToolKit 经 FetchContent 拉取固定版本）
+        run: cmake --build --preset build-windows-ninja-release
+
+      - name: 测试（ctest）
+        run: ctest --preset test-windows-ninja-release
+
+  # ---- Linux job（MVP 验收后开启：删除 if: false 即可）----
+  # 依赖安装：qt6-base-dev（Qt6 Core/Gui/Widgets/Test）、ninja-build；
+  # ZLToolKit 在 Linux 零系统依赖（epoll 头文件自动启用，openssl 缺失静默跳过）。
+  linux:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev ninja-build
+
+      - name: 配置（Release）
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: 构建
+        run: cmake --build build
+
+      - name: 测试（ctest）
+        run: ctest --test-dir build --output-on-failure

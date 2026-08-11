@@ -1,0 +1,45 @@
+# nexalink_tests：测试目标（ctest 注册）。
+#
+# 布局（ticket 08）：
+#   unit/         纯 engine 单元测试（帧编解码/路由匹配/注册状态机，不碰网络）
+#   integration/  集成测试（test 进程内起真 TCP/UDP 服务器全流程）
+# 骨架阶段仅占位用例（验证 ctest 链路与 engine 链接）；真实用例由后续切片填充。
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Test)
+
+set(CMAKE_AUTOMOC ON)
+
+# GLOB + CONFIGURE_DEPENDS：新测试文件零配置接入（骨架阶段文件增长频繁）
+file(GLOB TEST_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/unit/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/*.cpp"
+)
+
+add_executable(nexalink_tests ${TEST_SOURCES})
+
+target_link_libraries(nexalink_tests PRIVATE
+    nexalink_engine
+    Qt6::Core
+    Qt6::Test
+)
+
+# /W4（不开 /WX）：统一经 cmake/Warnings.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/Warnings.cmake)
+nexalink_enable_warnings(nexalink_tests)
+
+# ctest 注册：ctest --preset <test-...> 或 ctest -R nexalink_tests 运行
+add_test(NAME nexalink_tests COMMAND nexalink_tests)
+
+# 运行期 Qt DLL 解析：开发机与 CI 的 Qt bin 未必在 PATH（0xc0000135 即缺 DLL），
+# 经 Qt6::qmake 定位 bin 目录，用 ENVIRONMENT_MODIFICATION 前置注入 ctest 环境
+# （path_list_prepend 保留原 PATH 且按平台处理分隔符——Windows ; / Linux :）。
+get_target_property(_qmake_location Qt6::qmake IMPORTED_LOCATION_RELEASE)
+if(NOT _qmake_location)
+    get_target_property(_qmake_location Qt6::qmake IMPORTED_LOCATION)
+endif()
+if(_qmake_location)
+    get_filename_component(QT_BIN_DIR "${_qmake_location}" DIRECTORY)
+    set_tests_properties(nexalink_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT_BIN_DIR}")
+endif()
+unset(_qmake_location)
+unset(QT_BIN_DIR)

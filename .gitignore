@@ -1,0 +1,18 @@
+# 构建产物
+build/
+cmake-build-*/
+out/
+
+# IDE / 编辑器
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# 本地用户预设（不进版本库）
+CMakeUserPresets.json
+
+# 测试与临时文件
+Testing/
+*.log

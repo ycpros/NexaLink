@@ -1,0 +1,29 @@
+# nexalink_gui：管理控制台可执行（Qt Widgets，单进程与引擎共存）。
+# 依赖组件：Core/Gui/Widgets——无 Charts（GPL-3.0-only 许可排除，流量图自绘 QPainter，research/qt-gui-facts.md）。
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets)
+
+# AUTOMOC/AUTORCC：QObject 元对象编译 + QRC 资源打包（spec：AUTOMOC/AUTORCC 开启）
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+# WIN32：GUI 子系统（无控制台窗口）
+add_executable(nexalink_gui WIN32
+    main.cpp
+    MainWindow.cpp
+    MainWindow.h
+)
+
+target_link_libraries(nexalink_gui PRIVATE
+    nexalink_engine
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+)
+
+# /W4（不开 /WX）：统一经 cmake/Warnings.cmake
+include(${CMAKE_SOURCE_DIR}/cmake/Warnings.cmake)
+nexalink_enable_warnings(nexalink_gui)
+
+# windeployqt 部署（POST_BUILD）：exe 目录即为可运行分发目录
+include(${CMAKE_SOURCE_DIR}/cmake/DeployQt.cmake)
+nexalink_deploy_qt(nexalink_gui)
