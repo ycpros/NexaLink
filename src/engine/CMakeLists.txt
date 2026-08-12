@@ -28,6 +28,8 @@ add_library(nexalink_engine STATIC
     router/RuleMatcher.h
     router/Router.cpp
     router/Router.h
+    stats/Stats.cpp
+    stats/Stats.h
     config/ServerConfig.cpp
     config/ServerConfig.h
     config/JsonFileLoader.h

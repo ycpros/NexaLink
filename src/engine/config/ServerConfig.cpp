@@ -112,7 +112,11 @@ std::optional<ConfigFieldError> loadServerConfig(const std::string& path, Server
     if (auto err = readInteger(j, "parseFailureKickThreshold", out.parseFailureKickThreshold, 1, 1000000)) {
         return err;
     }
-    // 其余字段（messageLineRateLimit / recordMessagePayload / log）本切片不校验，见 ServerConfig.h 职责边界
+    // 消息行限速阈值（条/秒；统计层三轨推送③使用——超限丢弃 + 计数，spec：默认 100）
+    if (auto err = readInteger(j, "messageLineRateLimit", out.messageLineRateLimit, 1, 1000000)) {
+        return err;
+    }
+    // 其余字段（recordMessagePayload / log）本切片不校验，见 ServerConfig.h 职责边界
     return std::nullopt;
 }
 

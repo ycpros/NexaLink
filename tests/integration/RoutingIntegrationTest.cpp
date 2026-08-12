@@ -72,6 +72,7 @@ QJsonObject RoutingIntegrationTest::defaultServerConfig() const {
     cfg["maxPacketBytes"] = 8388608;
     cfg["crcFailureKick"] = false;
     cfg["parseFailureKickThreshold"] = 10;
+    cfg["messageLineRateLimit"] = 100;
     return cfg;
 }
 

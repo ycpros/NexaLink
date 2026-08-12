@@ -21,6 +21,7 @@
 #include "SessionRegistryTest.h"
 #include "integration/RoutingIntegrationTest.h"
 #include "integration/SessionLayerIntegrationTest.h"
+#include "integration/StatsEngineApiIntegrationTest.h"
 
 int main(int argc, char* argv[]) {
     // 事件循环实例：集成测试（QTcpSocket 等）必需；单元测试（纯逻辑）不受影响
@@ -34,6 +35,7 @@ int main(int argc, char* argv[]) {
     RuleMatcherTest ruleMatcherTest;        // 路由规则匹配器测试：配置校验/匹配语义（ticket 13）
     SessionLayerIntegrationTest sessionLayerTest;  // 会话层集成测试：真实 TCP/UDP 全流程（ticket 12）
     RoutingIntegrationTest routingTest;     // 路由层集成测试：多客户端按规则路由全场景（ticket 13）
+    StatsEngineApiIntegrationTest statsTest;  // 统计与引擎公共 API 集成测试（ticket 14 验收）
     status |= QTest::qExec(&scaffoldTest, argc, argv);
     status |= QTest::qExec(&protocolTest, argc, argv);
     status |= QTest::qExec(&controlTest, argc, argv);
@@ -42,6 +44,7 @@ int main(int argc, char* argv[]) {
     status |= QTest::qExec(&ruleMatcherTest, argc, argv);
     status |= QTest::qExec(&sessionLayerTest, argc, argv);
     status |= QTest::qExec(&routingTest, argc, argv);
+    status |= QTest::qExec(&statsTest, argc, argv);
     // 显式释放日志资源（writer 线程 + 挂载的 channels）：全局单例的静态析构顺序与 Qt
     // 清理顺序不可控，先于 main 返回完成 ZLToolKit Logger 的全部清理，避免退出阶段竞态
     toolkit::Logger::Instance().setWriter(nullptr);

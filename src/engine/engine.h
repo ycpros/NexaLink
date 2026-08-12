@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace nexalink {
 
@@ -27,13 +28,64 @@ enum class SessionEventType {
     HeartbeatTimeout, // 心跳超时断开（服务器主动断开）
 };
 
-// 会话事件负载（GUI 客户端列表/系统日志展示数据源；统计快照/消息行轨道随 ticket 14 接入）
+// 会话事件负载（GUI 客户端列表/系统日志展示数据源）
 struct SessionEvent {
     SessionEventType type = SessionEventType::Connected;
     std::string clientId;   // 已注册会话的客户端 ID（未注册/被拒连接为空串）
     std::string peerIp;     // 对端 IP（文本形式，IPv4/IPv6 随 ZLToolKit SockInfo）
     uint16_t peerPort = 0;  // 对端端口
     std::string reason;     // 断开原因描述（Connected 时为空）
+};
+
+// 会话统计行（统计快照 per-session 条目；总览页「最近客户端」表与客户端列表 RX/TX 列数据源。
+// 口径（ticket 03 定案）：字节 = 完整线上帧（帧头+载荷+CRC）或 TCP 原始读量；消息数 = 解析成功的帧数；
+// 速率 = 相邻快照累计值差值 / 窗口时长（1s 窗口）；累计值只增不减，断开即弃）
+struct SessionStatsRow {
+    std::string clientId;      // 客户端 ID（未注册会话为空串）
+    std::string peerIp;        // 对端 IP（文本形式）
+    uint16_t peerPort = 0;     // 对端端口
+    uint64_t rxBytes = 0;      // 接收字节累计（TCP 含组帧前原始流，UDP 为 datagram 量）
+    uint64_t txBytes = 0;      // 发送字节累计（完整线上帧字节数）
+    uint64_t rxMsgs = 0;       // 接收消息累计（解析成功帧数：控制 + 业务）
+    uint64_t txMsgs = 0;       // 发送消息累计
+    uint64_t rxBytesPerSec = 0;  // 接收字节速率（1s 窗口；首帧/新会话为 0）
+    uint64_t txBytesPerSec = 0;  // 发送字节速率
+    uint64_t rxMsgsPerSec = 0;   // 接收消息速率
+    uint64_t txMsgsPerSec = 0;   // 发送消息速率
+};
+
+// 统计快照（spec：三轨推送①——统计快照 1s 一次；总览页数据源）。
+// 字段口径（ticket 03 定案）：速率/吞吐 = 相邻快照累计差值（1s 窗口）；吞吐 = 每秒进入路由器的
+// 业务消息数（路由前计数，含被丢弃的）；延迟 = 解析→路由完成处单调时钟计时（微秒），1s 窗口平均/最大；
+// 心跳超时/解析失败/路由丢弃/消息行计数为累计计数。
+struct StatsSnapshot {
+    uint64_t timestampMs = 0;            // 快照时间戳（服务器毫秒时钟）
+    size_t onlineClients = 0;            // 已注册在线客户端数（注册表实时值）
+    size_t connections = 0;              // 当前连接数（TCP 连接 + UDP peer 会话）
+    size_t tcpConnections = 0;           // TCP 连接数（会话对象计数）
+    size_t udpConnections = 0;           // UDP peer 会话数
+    uint64_t rxBytesPerSec = 0;          // 接收字节速率（窗口内全会话聚合）
+    uint64_t txBytesPerSec = 0;          // 发送字节速率
+    uint64_t rxMsgsPerSec = 0;           // 接收消息速率
+    uint64_t txMsgsPerSec = 0;           // 发送消息速率
+    uint64_t throughputPerSec = 0;       // 消息吞吐（进入路由器的业务消息数/秒，含被丢弃）
+    uint64_t latencyAvgUs = 0;           // 引擎处理延迟平均（1s 窗口；无样本为 0）
+    uint64_t latencyMaxUs = 0;           // 引擎处理延迟最大（1s 窗口）
+    uint64_t heartbeatTimeouts = 0;      // 心跳超时断开累计（服务器主动断开）
+    uint64_t parseFailures = 0;          // 帧解析失败累计（魔数/CRC/长度/载荷结构非法）
+    uint64_t routeDrops = 0;             // 路由丢弃累计（defaultAction=drop 未匹配）
+    uint64_t messageLinesSent = 0;       // 消息行放行累计（限速窗口内放行数）
+    uint64_t messageLinesDropped = 0;    // 消息行限速丢弃累计（UI「已丢弃 N 条」）
+    std::vector<SessionStatsRow> sessionStats;  // 在线会话统计行（断开即弃，无历史）
+};
+
+// 消息行事件（GUI 实时消息终端数据源；spec：三轨推送③——消息行限速，超限丢弃 + 计数，
+// 计数随统计快照可读）。每条进入路由器的业务消息产生一行（含被丢弃的），限速阈值 server.json 可配
+struct MessageLineEvent {
+    uint16_t msgId = 0;          // 消息 ID（十六进制展示，GUI 可经消息名注册表映射）
+    uint32_t seq = 0;            // 帧序号（追踪定位用，原样转发）
+    std::string sourceClientId;  // 来源客户端 ID（业务消息进入路由时必有）
+    std::string detail;          // 结果描述（如 "→ 2 targets [rule#0 p10]" / "drop: unmatched"）
 };
 
 // 启动错误分类（spec：配置错误详情 / 端口冲突 / 初始化失败）
@@ -52,15 +104,17 @@ struct StartError {
 };
 
 // Engine 是引擎公共入口（spec 引擎公共 API——测试 seam）。
-// 生命周期：start（配置目录）/ stop（幂等、可重复）；事件订阅：会话事件回调集合（GUI 包装为 Qt 信号）；
-// 会话操作：按客户端 ID 断开会话；启动错误：结构化返回。
-// 线程安全：start/stop/kickClient/事件订阅可任意线程调用；事件回调在引擎内部线程（会话 poller）触发，
-// 须快速返回且不得抛异常（引擎侧有异常保护，阻塞回调会拖慢 poller 线程）；
+// 生命周期：start（配置目录）/ stop（幂等、可重复）；事件订阅：三类回调集合（会话事件/统计快照/
+// 消息行，GUI 包装为 Qt 信号）；会话操作：按客户端 ID 断开会话；启动错误：结构化返回。
+// 线程安全：start/stop/kickClient/事件订阅可任意线程调用；事件回调在引擎内部线程触发
+//（会话事件/消息行在会话 poller，统计快照在管理 poller），须快速返回且不得抛异常
+//（引擎侧有异常保护，阻塞回调会拖慢 poller 线程）；
 // GUI 侧将回调转 queued connection（spec：GUI→引擎命令经引擎 API 异步投递 poller 线程）。
-// 本切片实现会话事件轨道与断开会话；统计快照/消息行轨道随 ticket 14 统计层接入。
 class Engine {
 public:
     using SessionEventCallback = std::function<void(const SessionEvent&)>;
+    using StatsSnapshotCallback = std::function<void(const StatsSnapshot&)>;  // 统计快照（1s 一次）
+    using MessageLineCallback = std::function<void(const MessageLineEvent&)>;  // 消息行（限速放行后触发）
 
     // 构造引擎（PIMPL：网络资源延迟到 start 创建；事件分发器随构造建立，订阅可先于启动登记）
     Engine();
@@ -85,6 +139,19 @@ public:
 
     // 清空全部会话事件订阅（GUI 关闭时调用；回调触发与清除跨线程，集合访问有锁）
     void clearSessionEventCallbacks();
+
+    // 订阅统计快照（回调集合；快照 1s 一次，管理 poller 线程触发；订阅在 start 前后均可，
+    // stop 后保留，由 clearStatsSnapshotCallbacks 显式清除）
+    void addStatsSnapshotCallback(StatsSnapshotCallback cb);
+
+    // 清空全部统计快照订阅（GUI 关闭时调用；跨线程安全）
+    void clearStatsSnapshotCallbacks();
+
+    // 订阅消息行（回调集合；限速放行后触发——超限丢弃并计数，计数随统计快照可读）
+    void addMessageLineCallback(MessageLineCallback cb);
+
+    // 清空全部消息行订阅（GUI 关闭时调用；跨线程安全）
+    void clearMessageLineCallbacks();
 
     // 按客户端 ID 断开会话（GUI「断开所选」；跨线程安全——注册表定位 → 会话表定位 →
     // 经事件循环投递到会话 poller 线程执行，spec：发送纪律——引擎对外命令一律经 EventPoller::async 投递）。

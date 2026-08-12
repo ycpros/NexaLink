@@ -1,0 +1,302 @@
+/**
+ * @file StatsEngineApiIntegrationTest.cpp
+ * @brief 统计与引擎公共 API 集成测试实现（ticket 14 验收 9 项，与会话层/路由层既有覆盖合并）。
+ *
+ * 测试方式（spec 好测试定义）：经引擎公共 API 驱动（start/stop/三类事件订阅/kickClient），
+ * 用真实 socket 客户端连接引擎注册后驱动流量，断言引擎事件输出（统计快照字段/消息行/会话事件）。
+ *
+ * @project NexaLink Server
+ */
+
+#include "StatsEngineApiIntegrationTest.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+
+#include "Util/logger.h"  // ZLToolKit 日志（AsyncLogWriter 挂载，多 poller 并发日志安全）
+
+#include "integration/IntegrationTestUtils.h"  // 共享测试辅助（TcpTestClient/EventCollector/端口探测）
+
+// ---- 测试类实现 ----
+
+// 挂载全局日志（AsyncLogWriter：无 writer 时 Logger 同步写 channels 且无锁，多 poller 线程并发
+// 打日志会竞争共享状态导致崩溃——与会话层/路由层集成测试同先例）；断言依赖事件输出而非日志
+void StatsEngineApiIntegrationTest::initTestCase() {
+    toolkit::Logger::Instance().setWriter(std::make_shared<toolkit::AsyncLogWriter>());
+    toolkit::Logger::Instance().add(std::make_shared<toolkit::ConsoleChannel>());
+}
+
+// 每用例初始化：临时配置目录 + 空闲端口探测 + 事件/统计收集器 + 引擎实例 + 三类事件订阅
+void StatsEngineApiIntegrationTest::init() {
+    m_tempDir = new QTemporaryDir(QStringLiteral("nexalink-stats-test-"));
+    QVERIFY(m_tempDir->isValid());
+    m_tcpPort = freeTcpPort();
+    m_udpPort = freeUdpPort();
+    QVERIFY(m_tcpPort > 0 && m_udpPort > 0);
+    m_stats = std::make_shared<StatsCollector>();
+    m_events = std::make_shared<EventCollector>();
+    m_engine = std::make_unique<Engine>();
+    m_engine->addStatsSnapshotCallback(
+        [this](const StatsSnapshot& snap) { m_stats->onSnapshot(snap); });
+    m_engine->addMessageLineCallback(
+        [this](const MessageLineEvent& line) { m_stats->onLine(line); });
+    m_engine->addSessionEventCallback(
+        [this](const SessionEvent& ev) { m_events->onEvent(ev); });
+}
+
+// 每用例清理：引擎停止（幂等）+ 临时目录销毁
+void StatsEngineApiIntegrationTest::cleanup() {
+    m_engine->stop();
+    m_engine.reset();
+    delete m_tempDir;
+    m_tempDir = nullptr;
+}
+
+// 默认测试配置：心跳周期 1s / 阈值 30s（本类用例不做心跳超时断言，30s 保证测试期间
+// 会话不被超时回收——确定性累计差值断言依赖会话全程在线）；消息行限速阈值可参数化
+QJsonObject StatsEngineApiIntegrationTest::defaultServerConfig(int lineRateLimit) const {
+    QJsonObject cfg;
+    cfg["listenAddr"] = QStringLiteral("127.0.0.1");
+    cfg["tcpPort"] = m_tcpPort;
+    cfg["udpPort"] = m_udpPort;
+    cfg["workerThreads"] = 0;
+    cfg["maxConnections"] = 64;
+    cfg["heartbeatIntervalSec"] = 1;
+    cfg["heartbeatTimeoutSec"] = 30;
+    cfg["maxPacketBytes"] = 8388608;
+    cfg["crcFailureKick"] = false;
+    cfg["parseFailureKickThreshold"] = 10;
+    cfg["messageLineRateLimit"] = lineRateLimit;
+    return cfg;
+}
+
+// 写 server.json + routes.json（空规则 + defaultAction=drop：业务消息全部未匹配丢弃）并启动引擎
+bool StatsEngineApiIntegrationTest::startEngine(const QJsonObject& serverConfig) {
+    QFile server(configDirPath() + QStringLiteral("/server.json"));
+    if (!server.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    server.write(QJsonDocument(serverConfig).toJson(QJsonDocument::Indented));
+    server.close();
+    QFile routes(configDirPath() + QStringLiteral("/routes.json"));
+    if (!routes.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    routes.write("{\"groups\": [\"SIM\", \"RADAR\", \"DISPLAY\"], \"defaultAction\": \"drop\", \"rules\": []}");
+    routes.close();
+    return m_engine->start(configDirPath().toStdString());
+}
+
+QString StatsEngineApiIntegrationTest::configDirPath() const {
+    return m_tempDir->path();
+}
+
+// 从快照中取指定客户端 ID 的统计行（无则返回 nullopt；未注册会话 clientId 为空串）
+std::optional<SessionStatsRow> StatsEngineApiIntegrationTest::findRow(const QString& clientId,
+                                                                      const StatsSnapshot& snap) {
+    for (const SessionStatsRow& row : snap.sessionStats) {
+        if (QString::fromStdString(row.clientId) == clientId) {
+            return row;
+        }
+    }
+    return std::nullopt;
+}
+
+// ---- 验收 1：统计快照每秒产生，字段与真实流量一致 ----
+
+// 引擎启动后快照 1s 一次；在线数/连接数（TCP/UDP 分列）与真实会话一致；
+// burst 后的累计差值精确（3 帧 × 24B）+ 速率/吞吐随窗口输出
+void StatsEngineApiIntegrationTest::snapshotFlowsEverySecondAndMatchesTraffic() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("STAT-A", "SIM", ErrorCode::Ok));
+    // 快照每秒产生：注册后 4s 内至少 2 帧（首帧 ~1s，随后每 ~1s 一帧）
+    QVERIFY(m_stats->waitForSnapshots(2, 4000));
+    // 在线数与连接数（TCP 分列）：单个已注册 TCP 会话
+    const StatsSnapshot s0 = m_stats->latest();
+    QCOMPARE(static_cast<int>(s0.onlineClients), 1);
+    QCOMPARE(static_cast<int>(s0.connections), 1);
+    QCOMPARE(static_cast<int>(s0.tcpConnections), 1);
+    QCOMPARE(static_cast<int>(s0.udpConnections), 0);
+    // 基线快照（burst 前的累计值）
+    const StatsSnapshot s1 = m_stats->latest();
+    // burst：3 条业务消息（6B 载荷 → 帧长 14+6+4=24B），defaultAction=drop 无投递
+    for (int i = 0; i < 3; ++i) {
+        sendBusinessFrame(client, 0x1001, 100 + i, "abcdef");
+    }
+    // 等待 burst 后的下一帧快照（s1 之后的第一次 tick）
+    QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+    const StatsSnapshot s2 = m_stats->latest();
+    // 会话累计差值精确：3 帧 / 3×24=72 字节；drop 无投递 → 发送累计不变
+    const auto row1 = findRow("STAT-A", s1);
+    const auto row2 = findRow("STAT-A", s2);
+    QVERIFY(row1.has_value());
+    QVERIFY(row2.has_value());
+    QCOMPARE(row2->rxMsgs - row1->rxMsgs, static_cast<uint64_t>(3));
+    QCOMPARE(row2->rxBytes - row1->rxBytes, static_cast<uint64_t>(72));
+    QCOMPARE(row2->txMsgs - row1->txMsgs, static_cast<uint64_t>(0));
+    QCOMPARE(row2->txBytes - row1->txBytes, static_cast<uint64_t>(0));
+    // 速率（1s 窗口差值）：burst 窗口内有流量
+    QVERIFY(row2->rxBytesPerSec >= 1);
+    QVERIFY(row2->rxMsgsPerSec >= 1);
+    // 消息吞吐（进入路由器的业务消息数/秒，含被丢弃）与路由丢弃累计
+    QVERIFY(s2.throughputPerSec >= 1);
+    QCOMPARE(static_cast<qint64>(s2.routeDrops), static_cast<qint64>(3));
+}
+
+// ---- 验收 5：会话统计累计正确，断开后释放 ----
+
+void StatsEngineApiIntegrationTest::sessionStatsCumulativeAndReleased() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("STAT-B", "SIM", ErrorCode::Ok));
+    QVERIFY(m_stats->waitForSnapshots(2, 4000));
+    // 会话生命周期内累计正确（与上一用例同路径的确定性差值：6B 载荷 → 帧长 14+6+4=24B）
+    const StatsSnapshot s1 = m_stats->latest();
+    sendBusinessFrame(client, 0x1001, 1, "abcdef");
+    QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+    const StatsSnapshot s2 = m_stats->latest();
+    const auto row1 = findRow("STAT-B", s1);
+    const auto row2 = findRow("STAT-B", s2);
+    QVERIFY(row1.has_value());
+    QVERIFY(row2.has_value());
+    QCOMPARE(row2->rxMsgs - row1->rxMsgs, static_cast<uint64_t>(1));
+    QCOMPARE(row2->rxBytes - row1->rxBytes, static_cast<uint64_t>(24));
+    // 断开 → 下一帧快照行消失、在线数/连接数归零（统计生命周期：断开即弃）
+    client.disconnect();
+    QVERIFY(m_events->waitFor(SessionEventType::Disconnected, "STAT-B", 8000));
+    QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+    const StatsSnapshot s3 = m_stats->latest();
+    QVERIFY(!findRow("STAT-B", s3).has_value());
+    QCOMPARE(static_cast<int>(s3.onlineClients), 0);
+    QCOMPARE(static_cast<int>(s3.connections), 0);
+}
+
+// ---- 验收 4：消息行限速——超过阈值（可配）丢弃并计数，计数随快照可读 ----
+
+// 阈值 5 条/s：20 条业务消息同窗口 burst → 5 条放行、15 条丢弃；
+// 回调收到放行数 == 快照 sent；sent + dropped == 总消息数（每条业务消息一行）
+void StatsEngineApiIntegrationTest::messageLineThrottledWithConfigurableLimit() {
+    QVERIFY(startEngine(defaultServerConfig(5)));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("LINE-A", "SIM", ErrorCode::Ok));
+    // 20 条业务消息 burst（同 1s 限速窗口内处理，毫秒级完成——不会跨窗口）
+    for (int i = 0; i < 20; ++i) {
+        sendBusinessFrame(client, 0x1001, 200 + i, "abcdef");
+    }
+    // 快照计数随行可读：sent + dropped == 20（20 条业务消息各尝试一行）
+    QTRY_VERIFY_WITH_TIMEOUT(
+        m_stats->latest().messageLinesSent + m_stats->latest().messageLinesDropped == 20, 8000);
+    const StatsSnapshot s = m_stats->latest();
+    QCOMPARE(static_cast<qint64>(s.messageLinesSent), static_cast<qint64>(5));
+    QCOMPARE(static_cast<qint64>(s.messageLinesDropped), static_cast<qint64>(15));
+    // 回调侧放行数 == 快照 sent（限速判定与分发同步完成）
+    QCOMPARE(m_stats->lineCount(), 5);
+    // 行内容：msgId 原样 + 来源 ID + 结果描述（defaultAction=drop → drop 行）
+    const MessageLineEvent line = m_stats->firstLine();
+    QCOMPARE(static_cast<int>(line.msgId), 0x1001);
+    QCOMPARE(QString::fromStdString(line.sourceClientId), QStringLiteral("LINE-A"));
+    QVERIFY(QString::fromStdString(line.detail).contains(QStringLiteral("drop")));
+    // 路由丢弃累计（20 条未匹配全部丢弃）
+    QCOMPARE(static_cast<qint64>(s.routeDrops), static_cast<qint64>(20));
+}
+
+// ---- 验收 3：引擎处理延迟指标——平均/最大随快照输出，量纲正确（微秒） ----
+
+void StatsEngineApiIntegrationTest::latencyMetricsWindowed() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("LAT-A", "SIM", ErrorCode::Ok));
+    // 制造延迟样本：20 条业务消息进入路由（每条产生一个「解析→路由完成」样本）
+    for (int i = 0; i < 20; ++i) {
+        sendBusinessFrame(client, 0x1001, 300 + i, "abcdef");
+    }
+    // 平均/最大随快照输出：burst 后的 1s 窗口内有样本
+    QTRY_VERIFY_WITH_TIMEOUT(m_stats->latest().latencyAvgUs > 0, 8000);
+    const StatsSnapshot s = m_stats->latest();
+    QVERIFY(s.latencyMaxUs >= s.latencyAvgUs);
+    QVERIFY(s.latencyMaxUs > 0);
+    QVERIFY(s.latencyMaxUs < 1000000);  // 量纲校验：< 1 秒（微秒级计时）
+}
+
+// ---- 验收 6：引擎停止幂等——重复调用不崩溃，多次启停循环 ----
+
+void StatsEngineApiIntegrationTest::stopIdempotentAcrossCycles() {
+    const QJsonObject cfg = defaultServerConfig();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        QVERIFY(startEngine(cfg));
+        TcpTestClient client;
+        QVERIFY(client.connectTo(m_tcpPort));
+        QVERIFY(client.registerClient(QStringLiteral("CYCLE-%1").arg(cycle).toStdString(),
+                                       "SIM", ErrorCode::Ok));
+        // 快照定时任务随每次 start 重启（订阅跨 stop 保留，计数持续累计）
+        QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+        // 停止幂等：连续两次 stop（重复调用不崩溃、无泄漏）
+        m_engine->stop();
+        m_engine->stop();
+        // 服务器停止主动断开全部会话（stop 同步等待断开命令执行完成）
+        QVERIFY(client.waitForDisconnected(5000));
+    }
+    // 循环后仍可再次启动（多轮启停无状态残留）；新会话注册/心跳/快照均正常
+    QVERIFY(startEngine(cfg));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("CYCLE-FINAL", "SIM", ErrorCode::Ok));
+    QVERIFY(client.sendHeartbeat());
+    QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+}
+
+// ---- 验收 8（补全）：启动错误结构化返回——重复启动返回初始化错误（Init），原运行不受影响 ----
+// 配置错误（Config）与端口冲突（PortConflict）分类已由会话层集成测试覆盖（ticket 12 验收 11/12）
+
+void StatsEngineApiIntegrationTest::doubleStartReturnsInitError() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    // 运行中再次 start → 初始化错误（spec：初始化失败含状态冲突，如重复启动）
+    QVERIFY(!m_engine->start(configDirPath().toStdString()));
+    QCOMPARE(static_cast<int>(m_engine->lastStartError().kind), static_cast<int>(StartErrorKind::Init));
+    QVERIFY(!m_engine->lastStartError().message.empty());
+    // 原运行不受影响：客户端仍可注册与心跳
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("INIT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(client.sendHeartbeat());
+}
+
+// ---- 验收 9：统计与事件回调从非引擎线程安全调用（订阅/清空跨线程，快照持续流动） ----
+
+void StatsEngineApiIntegrationTest::callbackLifecycleAcrossThreads() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("CB-A", "SIM", ErrorCode::Ok));
+    // 流量驱动三轨回调（消息行在会话 poller、快照在管理 poller 触发；测试线程仅调用引擎 API）
+    for (int i = 0; i < 5; ++i) {
+        sendBusinessFrame(client, 0x1001, 400 + i, "abcdef");
+    }
+    QVERIFY(m_stats->waitForSnapshots(2, 5000));
+    QVERIFY(m_stats->lineCount() > 0);
+    // 订阅/清空与引擎分发并发（测试线程调用）：清空期间快照照常产生、重新订阅后恢复回调——
+    // 集合访问有锁、分发锁外执行，无数据竞争（多次循环反复交叉验证）
+    const int before = m_stats->snapshotCount();
+    for (int i = 0; i < 3; ++i) {
+        m_engine->clearStatsSnapshotCallbacks();
+        m_engine->clearMessageLineCallbacks();
+        QTest::qWait(250);
+        m_engine->addStatsSnapshotCallback(
+            [this](const StatsSnapshot& snap) { m_stats->onSnapshot(snap); });
+        m_engine->addMessageLineCallback(
+            [this](const MessageLineEvent& line) { m_stats->onLine(line); });
+    }
+    // 重新订阅后快照继续流动
+    QVERIFY(m_stats->waitForSnapshots(before + 1, 5000));
+}

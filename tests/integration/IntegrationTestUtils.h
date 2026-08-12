@@ -264,6 +264,11 @@ public:
         return er.errorCode;
     }
 
+    // 主动断开连接（模拟客户端断线；服务器 onError 清理会话并广播 Disconnected 事件）
+    void disconnect() {
+        m_sock.disconnectFromHost();
+    }
+
     // 等待连接断开（对端关闭；期间丢弃残留数据，如被拒时的错误报告）
     bool waitForDisconnected(int timeoutMs = 8000) {
         QElapsedTimer t;

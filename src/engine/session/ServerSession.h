@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>  // std::chrono::steady_clock::time_point（处理延迟计时起点类型）
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -30,10 +31,12 @@
 #include "protocol/FrameCodec.h"            // Frame / FrameStatus / kFrameProtocolVersion
 #include "router/RuleMatcher.h"             // RouteConfig（路由配置，构造注入）
 #include "session/SessionRegistry.h"        // SessionRegistry / SessionHandle
+#include "stats/Stats.h"                    // SessionStats（会话级统计）/ StatsAggregator（前置声明用）
 
 namespace nexalink {
 
-class Router;           // 前置声明：SessionContext 持有执行器成员，完整定义在 ServerSession.cpp 使用
+class Router;             // 前置声明：SessionContext 持有执行器成员，完整定义在 ServerSession.cpp 使用
+class StatsAggregator;    // 前置声明：SessionContext 持有聚合器成员（ticket 14 统计层；定义在 stats/Stats.h）
 class ServerSessionBase;  // 前置声明：会话表（弱引用成员）与定位/快照函数签名使用
 
 // 会话共享上下文：引擎级状态，会话与引擎实现共同持有（shared_ptr；Engine::start 创建，stop 释放）。
@@ -51,6 +54,12 @@ struct SessionContext {
     SessionRegistry registry;                             // 注册状态机（内部互斥锁，跨 poller 安全）
     std::unique_ptr<Router> router;                       // 路由执行器（构造创建；投递定位会话）
     std::shared_ptr<class EventDispatcher> dispatcher;    // 会话事件分发（Engine 订阅/会话触发，跨线程）
+    std::shared_ptr<StatsAggregator> stats;               // 统计聚合器（Engine::start 注入；会话上报 + 快照数据源）
+
+    // 当前连接数（TCP 连接 + UDP peer 会话；ObjectStatistic 对象计数，原子跨线程读——
+    // 快照构建线程取数；含未注册会话，与监听端口上的活跃连接一致）
+    size_t tcpSessionCount() const;
+    size_t udpSessionCount() const;
 
     // 分配会话句柄（会话 attachContext 时调用；原子自增，从 1 开始，同一进程内唯一）
     SessionHandle allocateHandle();
@@ -119,6 +128,9 @@ public:
     //（spec：发送一律在 poller 线程执行，跨线程 send 不安全）
     void deliverFrame(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload);
 
+    // 会话统计访问（统计快照构建线程读取；累计计数器为原子成员，跨线程安全）
+    const SessionStats& stats() const { return m_stats; }
+
 protected:
     // 构造。sock: 网络套接字（ZLToolKit 会话模板要求该签名）。
     // 上下文经 attachContext 注入（构造时配置尚不可得，如最大包长注入组帧器）
@@ -127,8 +139,10 @@ protected:
     ~ServerSessionBase() override;
 
     // 完整帧处理（TCP 组帧 / UDP datagram 解析出完整帧后的统一入口）：
-    // 帧版本检查 → 控制消息分流（注册/心跳）→ 业务消息资格裁定（错误码 5/6）→ 路由接线（ticket 13）
-    void handleFrame(const Frame& frame);
+    // 帧版本检查 → 控制消息分流（注册/心跳）→ 业务消息资格裁定（错误码 5/6）→ 路由接线（ticket 13）。
+    // latencyStart: 帧解析完成时刻（子类 onRecv 解码成功后起表；仅业务消息路径结算——
+    // spec：处理延迟 = 解析→路由完成处单调时钟计时，含帧解码与 CRC 校验）
+    void handleFrame(const Frame& frame, std::chrono::steady_clock::time_point latencyStart);
 
     // 帧结构解析失败（魔数/CRC/长度超限）：丢弃 + 计数 + WARN 限频；连续 N 次升级断开。
     // CRC 失败受开关约束：默认关 = 不计入升级计数（无线/干扰环境偶发 CRC 错误不断连，仅丢弃 + 限频 WARN）
@@ -173,6 +187,8 @@ protected:
     std::shared_ptr<SessionContext> m_ctx;   // 共享上下文（attachContext 注入；析构前恒有效）
     SessionHandle m_handle = 0;              // 会话句柄（attachContext 分配；0 = 未注入）
     uint64_t m_parseFailCount = 0;           // 连续解析失败计数（子类 onRecv 清零；成功一帧清零）
+    SessionStats m_stats;                    // 会话统计（rx/tx 字节与消息数累计；本 poller 线程写入，
+                                             // 快照线程跨线程读——原子成员，spec：自研计数器）
 
 private:
     // 注册请求处理：解码 → 状态机裁定 → 注册应答 → 踢旧 → Registered 事件

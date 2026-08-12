@@ -7,6 +7,7 @@
 
 #include "ServerSession.h"
 
+#include <chrono>   // std::chrono::steady_clock（处理延迟计时：解析→路由完成处）
 #include <cstdint>
 #include <ios>     // std::hex（业务消息占位日志）
 #include <utility>  // move
@@ -38,6 +39,16 @@ namespace nexalink {
 static size_t sessionCount() {
     return toolkit::ObjectStatistic<ServerTcpSession>::count() +
            toolkit::ObjectStatistic<ServerUdpSession>::count();
+}
+
+// 当前 TCP 连接数（会话对象计数；快照构建线程跨线程读——ObjectStatistic 原子计数）
+size_t SessionContext::tcpSessionCount() const {
+    return toolkit::ObjectStatistic<ServerTcpSession>::count();
+}
+
+// 当前 UDP peer 会话数（同上；UDP 会话回收后计数递减）
+size_t SessionContext::udpSessionCount() const {
+    return toolkit::ObjectStatistic<ServerUdpSession>::count();
 }
 
 // 错误码 → 线上错误描述（英文短句 ≤64B，协议中立；供注册应答/错误报告描述字段）
@@ -245,8 +256,11 @@ void ServerSessionBase::onManager() {
     }
 }
 
-// 完整帧处理（TCP 组帧 / UDP datagram 解析出完整帧后的统一入口）
-void ServerSessionBase::handleFrame(const Frame& frame) {
+// 完整帧处理（TCP 组帧 / UDP datagram 解析出完整帧后的统一入口）。
+// 处理延迟：latencyStart（帧解析完成时刻）→ 业务消息路由完成处结算——
+// 非路由路径（控制消息/拒绝/版本不符）不产生样本（spec：解析→路由完成处计时）
+void ServerSessionBase::handleFrame(const Frame& frame,
+                                    std::chrono::steady_clock::time_point latencyStart) {
     if (m_rejected) {
         return;  // 超限拒绝会话：不再处理任何帧（错误码 4 已回，等待断开）
     }
@@ -285,9 +299,13 @@ void ServerSessionBase::handleFrame(const Frame& frame) {
     }
     // 步骤 5：已注册会话的业务/用户区消息：路由接线（匹配 → 目标展开 → 投递，ticket 13）。
     // 控制区消息已在上层分流，永不进路由（spec：控制消息由会话层直接处理）；
-    // 命中规则可观测：Router 日志携带命中规则 priority + 规则序号，RouteMatch 为
-    // ticket 14 消息行/统计轨道的接线数据源（本片会话层不消费返回值）
+    // 处理延迟结算：latencyStart（解析完成）→ 路由完成（spec：1s 窗口平均/最大，与心跳 RTT 独立）；
+    // 消息行由 Router 生成（命中规则/目标数/defaultAction 结果，ticket 14 三轨推送③）
     m_ctx->router->route(frame.header.msgId, frame.header.seq, frame.payload, m_handle);
+    const auto latencyUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - latencyStart)
+                               .count();
+    m_ctx->stats->onLatency(static_cast<uint64_t>(latencyUs));
 }
 
 // 注册请求处理：解码 → 状态机裁定 → 注册应答 → 踢旧（注册成功不产生会话事件——
@@ -363,8 +381,11 @@ void ServerSessionBase::handleReject(ErrorCode code) {
 }
 
 // 帧结构解析失败：丢弃 + 计数 + WARN 限频；连续 N 次升级断开（成功一帧清零由 onRecv 路径保证）。
-// CRC 失败受开关约束：默认关 = 不计入升级计数（无线/干扰环境偶发 CRC 错误不断连）
+// CRC 失败受开关约束：默认关 = 不计入升级计数（无线/干扰环境偶发 CRC 错误不断连）。
+// 全局解析失败计数先行上报（快照累计导出；口径 = 帧级失败三类——魔数/CRC/长度，
+// 载荷结构非法帧已成功解码不在此列，spec 03：解析失败率 = 帧解析失败数/总帧数）
 void ServerSessionBase::handleParseFailure(FrameStatus st) {
+    m_ctx->stats->onParseFailure();
     if (st == FrameStatus::CrcError && !m_ctx->config.crcFailureKick) {
         // 开关关：仅丢弃 + 限频 WARN + 单独计数（统计导出，ticket 14）
         ++m_crcFailCount;
@@ -381,6 +402,8 @@ void ServerSessionBase::handleParseFailure(FrameStatus st) {
 //（spec：异常纪律——解析器异常由边界处理不向上抛；user story 25——连续失败断开防坏客户端；
 // 裁定记录：ticket 12 Comments）
 void ServerSessionBase::handleProtocolException(const ProtocolException& ex) {
+    // 载荷结构非法：计入升级断开计数（与三类解析失败同权——防坏客户端占坑，ticket 12 裁定）；
+    // 不计入全局帧解析失败计数（帧已成功解码——rxMsgs 已 +1，两口径互斥不重复）
     ++m_parseFailCount;
     warnLimited(ex.what(), m_parseFailCount);
     kickOnParseFailureThreshold();
@@ -425,6 +448,9 @@ void ServerSessionBase::sendFrame(uint16_t msgId, uint32_t seq, std::string_view
     header.msgId = msgId;
     header.seq = seq;
     const std::vector<uint8_t> frame = encodeFrame(header, payload);
+    // 会话统计：发送字节/消息累计（完整线上帧字节数；发送队列入队即计——监控口径与 socket 写量一致）
+    m_stats.txBytes.fetch_add(frame.size(), std::memory_order_relaxed);
+    ++m_stats.txMsgs;
     auto buf = toolkit::BufferRaw::create(frame.size());
     buf->assign(reinterpret_cast<const char*>(frame.data()), frame.size());
     send(std::move(buf));
@@ -457,6 +483,8 @@ void ServerSessionBase::onHeartbeatTimeout() {
         return;  // 已标记断开（双路径竞态保护）
     }
     m_heartbeatTimeoutKicked = true;
+    // 全局心跳超时计数（统计聚合器；每次超时断开 +1，快照累计导出）
+    m_ctx->stats->onHeartbeatTimeout();
     WarnP(this) << "heartbeat timeout, kick session";
     safeShutdown(toolkit::SockException(toolkit::Err_timeout, "heartbeat timeout"));
 }
@@ -510,17 +538,21 @@ void ServerTcpSession::attachContext(std::shared_ptr<SessionContext> ctx) {
 // 丢弃该帧 + 计数 + WARN，同批缓冲内的后续完整帧继续处理（spec：丢弃该帧+计数；
 // code review 规格轴：原整窗 try/catch 会吞掉异常后的剩余帧且不计数）
 void ServerTcpSession::onRecv(const toolkit::Buffer::Ptr& buf) {
+    // 会话统计：接收字节累计（组帧前原始读量——含半包与坏帧字节，与 socket 收量一致）
+    m_stats.rxBytes.fetch_add(buf->size(), std::memory_order_relaxed);
     // Buffer::data() 为 char*（ZLToolKit 读缓冲）；组帧器按字节流解析（uint8_t*），此处仅类型转换
     m_assembler->feed(reinterpret_cast<const uint8_t*>(buf->data()), buf->size());
     Frame frame;
     FrameStatus st;
-    // 组帧循环：Ok 处理完整帧（成功一帧清零升级计数，spec：连续失败成功清零）；
+    // 组帧循环：Ok 处理完整帧（成功一帧清零升级计数 + 接收消息累计，spec：连续失败成功清零）；
     // 失败分类计数 + WARN 限频（handleParseFailure 内部升级断开判定）
     while ((st = m_assembler->extract(frame)) != FrameStatus::NeedMoreData) {
         if (st == FrameStatus::Ok) {
             m_parseFailCount = 0;
+            ++m_stats.rxMsgs;
             try {
-                handleFrame(frame);
+                // 处理延迟计时起点：帧解码成功（含 CRC 校验）即起表（spec：解析→路由完成处计时）
+                handleFrame(frame, std::chrono::steady_clock::now());
             } catch (const ProtocolException& ex) {
                 // 载荷结构非法（错误码 5）：由边界处理（丢弃 + 计数 + WARN，不向上抛）
                 handleProtocolException(ex);
@@ -547,13 +579,17 @@ ServerUdpSession::~ServerUdpSession() = default;
 // 统一异常边界同 TCP
 void ServerUdpSession::onRecv(const toolkit::Buffer::Ptr& buf) {
     try {
+        // 会话统计：接收字节累计（datagram 量——含解析失败帧，与 socket 收量一致）
+        m_stats.rxBytes.fetch_add(buf->size(), std::memory_order_relaxed);
         Frame frame;
         // Buffer::data() 为 char*（ZLToolKit 读缓冲）；解析器按字节流解析（uint8_t*），此处仅类型转换
         const FrameStatus st = decodeDatagram(reinterpret_cast<const uint8_t*>(buf->data()),
                                               buf->size(), frame, m_ctx->config.maxPacketBytes);
         if (st == FrameStatus::Ok) {
             m_parseFailCount = 0;  // 成功一帧清零（同 TCP）
-            handleFrame(frame);
+            ++m_stats.rxMsgs;      // 接收消息累计（解析成功帧数）
+            // 处理延迟计时起点：datagram 解码成功（含 CRC 校验）即起表（同 TCP）
+            handleFrame(frame, std::chrono::steady_clock::now());
         } else {
             handleParseFailure(st);
         }

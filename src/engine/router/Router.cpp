@@ -21,9 +21,12 @@ namespace nexalink {
 Router::Router(SessionContext* ctx, RouteConfig cfg)
     : m_ctx(ctx), m_cfg(std::move(cfg)) {}
 
-// 路由一帧业务/用户区消息：来源身份 → 匹配 → 命中投递 / 未命中 defaultAction
+// 路由一帧业务/用户区消息：来源身份 → 匹配 → 命中投递 / 未命中 defaultAction；
+// 每条业务消息生成一行消息行（ticket 14 三轨推送③，经统计聚合器限速分发）
 RouteMatch Router::route(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
                          SessionHandle source) {
+    // 消息吞吐计数（路由前计数：含命中/未命中/内部错误，spec：吞吐含被丢弃的）
+    ++m_messagesIn;
     // Router 入口即异常边界（spec）：路由异常丢弃该帧 + WARN + 计数，不向上抛
     //（会话层 onRecv 边界为兜底，双保险）
     try {
@@ -36,24 +39,32 @@ RouteMatch Router::route(uint16_t msgId, uint32_t seq, const std::vector<uint8_t
         // 步骤 3：命中 → 展开目标投递；未命中 → defaultAction
         if (match.matched) {
             ++m_ruleHit;
-            deliver(m_cfg.rules[static_cast<size_t>(match.ruleIndex)], match, msgId, seq, payload,
-                    source);
+            const size_t targetCount = deliver(m_cfg.rules[static_cast<size_t>(match.ruleIndex)],
+                                               match, msgId, seq, payload, source);
+            // 消息行（命中规则）：目标数 + 命中规则序号/优先级（终端展示，限速分发）
+            reportMessageLine(msgId, seq, srcId,
+                              "→ " + std::to_string(targetCount) + " targets [rule#" +
+                                  std::to_string(match.ruleIndex) + " p" +
+                                  std::to_string(match.priority) + "]");
         } else {
-            handleDefaultAction(msgId, seq, payload, source);
+            // 消息行（未命中）：defaultAction 结果即行内容（drop/broadcast/log）
+            reportMessageLine(msgId, seq, srcId, handleDefaultAction(msgId, seq, payload, source));
         }
         return match;
     } catch (const std::exception& ex) {
         // 路由内部错误（错误码 7 语义）：丢弃 + WARN + 计数（内存耗尽等资源压力下不断开会话）
         ++m_internalError;
         WarnL << "router internal error, message dropped: " << ex.what();
+        reportMessageLine(msgId, seq, std::nullopt, "drop: internal error");
         return RouteMatch{};
     }
 }
 
 // 命中规则投递：目标展开（组名优先/ALL 全量/客户端 ID，去重）→ 来源排除（显式 ID 豁免）→
-// 逐会话投递 → 命中规则可观测日志（priority + 规则序号，spec：监控/日志显示命中的规则）
-void Router::deliver(const RouteRule& rule, const RouteMatch& match, uint16_t msgId, uint32_t seq,
-                     const std::vector<uint8_t>& payload, SessionHandle source) {
+// 逐会话投递 → 命中规则可观测日志（priority + 规则序号，spec：监控/日志显示命中的规则）。
+// 返回展开后的目标会话数（消息行「→ N targets」数据源，ticket 14）
+size_t Router::deliver(const RouteRule& rule, const RouteMatch& match, uint16_t msgId, uint32_t seq,
+                       const std::vector<uint8_t>& payload, SessionHandle source) {
     // 步骤 1：展开目标集合（去重）。
     // 目标元素解释顺序：组名优先（组列表静态可判定，targets 组名经启动校验保证存在）→
     // "ALL" 全量 → 其余按客户端 ID（不在线跳过——动态 ID 存在性运行时判定）
@@ -85,18 +96,20 @@ void Router::deliver(const RouteRule& rule, const RouteMatch& match, uint16_t ms
     InfoL << "routed msg 0x" << std::hex << msgId << std::dec << " matched rule#"
           << match.ruleIndex << " priority=" << match.priority << ", " << handles.size()
           << " target(s)";
+    return handles.size();
 }
 
-// 未匹配消息：按 defaultAction 处理（drop 丢弃 + 计数 / broadcast 全量投递 / log 只记日志）
-void Router::handleDefaultAction(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
-                                 SessionHandle source) {
+// 未匹配消息：按 defaultAction 处理（drop 丢弃 + 计数 / broadcast 全量投递 / log 只记日志）。
+// 返回消息行结果描述（ticket 14 消息行轨道；drop 与 log 无投递，broadcast 含目标数）
+std::string Router::handleDefaultAction(uint16_t msgId, uint32_t seq,
+                                        const std::vector<uint8_t>& payload, SessionHandle source) {
     switch (m_cfg.defaultAction) {
     case DefaultAction::Drop:
         // 丢弃 + 计数（spec：drop 默认——丢弃 + 计数；累计计数随日志输出，ticket 14 统计导出）
         ++m_defaultDrop;
         DebugL << "route drop: msg 0x" << std::hex << msgId << std::dec
                << " unmatched, defaultAction=drop, total=" << m_defaultDrop.load();
-        break;
+        return "drop: unmatched";
     case DefaultAction::Broadcast: {
         // 广播：投递全部已注册业务会话（不含来源——defaultAction 无显式目标，无条件排除）
         ++m_defaultBroadcast;
@@ -105,15 +118,28 @@ void Router::handleDefaultAction(uint16_t msgId, uint32_t seq, const std::vector
         deliverToHandles(handles, msgId, seq, payload);
         InfoL << "route defaultAction=broadcast: msg 0x" << std::hex << msgId << std::dec
               << " to " << handles.size() << " target(s)";
-        break;
+        return "broadcast → " + std::to_string(handles.size()) + " targets";
     }
     case DefaultAction::Log:
         // 只写日志不转发（spec：log——只写日志不转发；日志行即该动作的全部效果）
         ++m_defaultLog;
         InfoL << "route defaultAction=log: msg 0x" << std::hex << msgId << std::dec
               << " unmatched (log only)";
-        break;
+        return "log: unmatched";
     }
+    return "";  // 不可达（枚举全覆盖，防编译器未穷尽警告）
+}
+
+// 上报消息行：组装 MessageLineEvent 交给统计聚合器（限速放行分发/超限丢弃 + 计数）。
+// srcId 为空（理论不可达——业务消息必有注册来源）时按空串处理，展示层容错
+void Router::reportMessageLine(uint16_t msgId, uint32_t seq, const std::optional<std::string>& srcId,
+                               const std::string& detail) {
+    MessageLineEvent line;
+    line.msgId = msgId;
+    line.seq = seq;
+    line.sourceClientId = srcId.value_or(std::string());
+    line.detail = detail;
+    m_ctx->stats->onMessageLine(std::move(line));
 }
 
 // 逐会话投递：定位会话对象（弱引用失效跳过）→ async 投递到目标 poller 编码发送。
@@ -143,6 +169,7 @@ void Router::expandAllExcept(SessionHandle source, std::unordered_set<SessionHan
 // 计数器快照：逐字段原子读组装（route() 多 poller 并发递增，counters() 任意线程可读）
 Router::Counters Router::counters() const {
     Counters c;
+    c.messagesIn = m_messagesIn.load();
     c.ruleHit = m_ruleHit.load();
     c.defaultDrop = m_defaultDrop.load();
     c.defaultBroadcast = m_defaultBroadcast.load();

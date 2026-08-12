@@ -35,6 +35,7 @@ public:
     // 路由计数器快照（ticket 14 统计层聚合的数据源；本片内部计数 + 日志观测）。
     // 普通字段快照：counters() 逐字段原子读组装，任意线程可读
     struct Counters {
+        uint64_t messagesIn = 0;        // 进入路由器的业务消息累计（路由前计数，含被丢弃；吞吐数据源）
         uint64_t ruleHit = 0;           // 命中规则的消息数（含目标全离线——命中即计数）
         uint64_t defaultDrop = 0;       // 未匹配丢弃数（defaultAction=drop）
         uint64_t defaultBroadcast = 0;  // 未匹配广播数（defaultAction=broadcast）
@@ -59,23 +60,30 @@ public:
 
 private:
     // 命中规则投递：展开目标集合（"ALL" 全量 / 组名按组展开 / 客户端 ID，去重；来源排除
-    // 规则见 route 注释）→ 投递 → 输出命中规则日志（priority + 序号）
-    void deliver(const RouteRule& rule, const RouteMatch& match, uint16_t msgId, uint32_t seq,
-                 const std::vector<uint8_t>& payload, SessionHandle source);
-    // 未匹配消息：按 defaultAction 处理（drop 丢弃 + 计数 / broadcast 全量投递 / log 只记日志）
-    void handleDefaultAction(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
-                             SessionHandle source);
+    // 规则见 route 注释）→ 投递 → 输出命中规则日志（priority + 序号）。
+    // 返回展开后的目标会话数（消息行「→ N targets」数据源）
+    size_t deliver(const RouteRule& rule, const RouteMatch& match, uint16_t msgId, uint32_t seq,
+                   const std::vector<uint8_t>& payload, SessionHandle source);
+    // 未匹配消息：按 defaultAction 处理（drop 丢弃 + 计数 / broadcast 全量投递 / log 只记日志）。
+    // 返回消息行结果描述（"drop: unmatched" 等，ticket 14 消息行轨道）
+    std::string handleDefaultAction(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
+                                    SessionHandle source);
     // 逐会话投递：定位会话对象（弱引用失效跳过）→ async 投递到目标 poller 编码发送。
     // 命中投递与 defaultAction=broadcast 共用（code review 去重）
     void deliverToHandles(const std::unordered_set<SessionHandle>& handles, uint16_t msgId,
                           uint32_t seq, const std::vector<uint8_t>& payload);
     // 全部已注册会话展开（defaultAction=broadcast 用）：查注册表 → 排除来源会话
     void expandAllExcept(SessionHandle source, std::unordered_set<SessionHandle>& out) const;
+    // 上报消息行（ticket 14 三轨推送③）：每条业务消息一行，经统计聚合器限速分发
+    //（超限丢弃 + 计数，快照「已丢弃 N 条」随行可读）
+    void reportMessageLine(uint16_t msgId, uint32_t seq, const std::optional<std::string>& srcId,
+                           const std::string& detail);
 
     SessionContext* m_ctx;  // 会话共享上下文（非拥有；start 创建 stop 释放，Router 生命周期内恒有效）
     RouteConfig m_cfg;      // 路由配置（规则表已排序；构造后只读）
 
     // 路由计数（原子成员：route() 由多 poller 线程并发调用，递增/读取跨线程安全）
+    std::atomic<uint64_t> m_messagesIn{0};        // 进入路由器的业务消息累计（route 入口计数）
     std::atomic<uint64_t> m_ruleHit{0};           // 命中规则数
     std::atomic<uint64_t> m_defaultDrop{0};       // 未匹配丢弃数
     std::atomic<uint64_t> m_defaultBroadcast{0};  // 未匹配广播数
