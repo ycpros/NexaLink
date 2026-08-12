@@ -17,14 +17,20 @@ add_library(nexalink_engine STATIC
     protocol/ProtocolException.h
     protocol/MessageRegistry.cpp
     protocol/MessageRegistry.h
+    protocol/Identifier.h
     protocol/ControlMessages.cpp
     protocol/ControlMessages.h
     session/SessionRegistry.cpp
     session/SessionRegistry.h
     session/ServerSession.cpp
     session/ServerSession.h
+    router/RuleMatcher.cpp
+    router/RuleMatcher.h
+    router/Router.cpp
+    router/Router.h
     config/ServerConfig.cpp
     config/ServerConfig.h
+    config/JsonFileLoader.h
 )
 
 # 公共头路径：下游 include <engine.h> / <protocol/...> 等

@@ -18,7 +18,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "Network/Session.h"    // toolkit::Session（ZLToolKit 会话基类）
@@ -29,21 +28,28 @@
 #include "config/ServerConfig.h"            // ServerConfig
 #include "protocol/FrameAssembler.h"        // FrameAssembler（TCP 组帧器）
 #include "protocol/FrameCodec.h"            // Frame / FrameStatus / kFrameProtocolVersion
+#include "router/RuleMatcher.h"             // RouteConfig（路由配置，构造注入）
 #include "session/SessionRegistry.h"        // SessionRegistry / SessionHandle
 
 namespace nexalink {
 
-class ServerSessionBase;
+class Router;           // 前置声明：SessionContext 持有执行器成员，完整定义在 ServerSession.cpp 使用
+class ServerSessionBase;  // 前置声明：会话表（弱引用成员）与定位/快照函数签名使用
 
 // 会话共享上下文：引擎级状态，会话与引擎实现共同持有（shared_ptr；Engine::start 创建，stop 释放）。
 // 线程安全：config 构造后只读；registry 内嵌互斥锁（多 poller 并发访问）；
-// 会话表（sessions）由 sessionMutex 保护；事件分发经 EventDispatcher（独立锁）。
+// 会话表（sessions）由 sessionMutex 保护；事件分发经 EventDispatcher（独立锁）；
+// router 由会话 poller 线程（路由发起方）访问，投递经目标会话 async 跨线程安全。
 struct SessionContext {
-    // 构造。cfg: server.json 解析结果；groups: routes.json 组列表（注册校验数据源）
-    SessionContext(ServerConfig cfg, std::unordered_set<std::string> groups);
+    // 构造。cfg: server.json 解析结果；routeCfg: routes.json 解析结果
+    //（groups 注册校验数据源 + defaultAction/rules 路由配置；Router 随上下文创建）。
+    // 析构显式声明：unique_ptr<Router> 成员在 ServerSession.cpp（Router 完整定义处）析构
+    SessionContext(ServerConfig cfg, RouteConfig routeCfg);
+    ~SessionContext();
 
     ServerConfig config;                                  // 服务器运行配置（构造后只读）
     SessionRegistry registry;                             // 注册状态机（内部互斥锁，跨 poller 安全）
+    std::unique_ptr<Router> router;                       // 路由执行器（构造创建；投递定位会话）
     std::shared_ptr<class EventDispatcher> dispatcher;    // 会话事件分发（Engine 订阅/会话触发，跨线程）
 
     // 分配会话句柄（会话 attachContext 时调用；原子自增，从 1 开始，同一进程内唯一）
@@ -108,6 +114,11 @@ public:
     // doDelayTask 精确窗口为主，此处兜底保证窗口任务失效时超时会话仍被回收）
     void onManager() override;
 
+    // 路由投递（Router 经目标会话 async 投递后在目标 poller 线程调用）：编码并发送一帧。
+    // 帧字段原样转发（msgId/seq/payload）；发送纪律同 sendFrame——仅限 poller 线程执行
+    //（spec：发送一律在 poller 线程执行，跨线程 send 不安全）
+    void deliverFrame(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload);
+
 protected:
     // 构造。sock: 网络套接字（ZLToolKit 会话模板要求该签名）。
     // 上下文经 attachContext 注入（构造时配置尚不可得，如最大包长注入组帧器）
@@ -116,7 +127,7 @@ protected:
     ~ServerSessionBase() override;
 
     // 完整帧处理（TCP 组帧 / UDP datagram 解析出完整帧后的统一入口）：
-    // 帧版本检查 → 控制消息分流（注册/心跳）→ 业务消息资格裁定（错误码 5/6）→ 路由占位（ticket 13 前丢弃）
+    // 帧版本检查 → 控制消息分流（注册/心跳）→ 业务消息资格裁定（错误码 5/6）→ 路由接线（ticket 13）
     void handleFrame(const Frame& frame);
 
     // 帧结构解析失败（魔数/CRC/长度超限）：丢弃 + 计数 + WARN 限频；连续 N 次升级断开。

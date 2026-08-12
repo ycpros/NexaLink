@@ -12,18 +12,16 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "protocol/FrameCodec.h"       // kFrameProtocolVersion（注册应答携带服务器版本）
+#include "protocol/Identifier.h"       // isValidIdentifier（注册校验；路由层共用同一规则）
 #include "protocol/MessageRegistry.h"  // classifyMessage（未注册拒绝的消息类别判定）
 #include "protocol/ProtocolException.h"  // ErrorCode
 
 namespace nexalink {
-
-// 客户端 ID / 分组名长度上限（spec：字符集 [A-Za-z0-9_-]，长度 1–32）
-inline constexpr size_t kMaxIdentifierLen = 32;
 
 // 会话句柄：会话层分配的不透明标识（ticket 12 接入 ZLToolKit Session 时由其映射），
 // 本模块只做身份映射与状态裁定，不持有网络对象
@@ -72,16 +70,24 @@ public:
     // 按客户端 ID 定位会话（引擎断开会话/路由层目标解析用；不存在返回 nullopt）
     std::optional<SessionHandle> findClient(const std::string& clientId) const;
 
+    // 查询会话注册时锁定的分组（路由来源匹配用；未注册返回 nullopt）。
+    // 返回值为拷贝（字符串 ≤32B），锁内取数锁外使用安全。
+    std::optional<std::string> groupOf(SessionHandle session) const;
+
+    // 查询某组的全部在线会话句柄（路由目标组展开用；组名不存在/无在线成员返回空）。
+    // 返回值为拷贝（句柄集合），锁内取数锁外使用安全。
+    std::vector<SessionHandle> handlesInGroup(const std::string& groupName) const;
+
+    // 全部已注册会话句柄（路由 ALL 目标与 defaultAction=broadcast 展开用）。
+    // 返回值为拷贝（句柄集合），锁内取数锁外使用安全。
+    std::vector<SessionHandle> allRegisteredHandles() const;
+
     // 断开清理：移除会话的注册身份（TCP 断开回调 / UDP 超时回收时调用）。
     // 仅当该 ID 的持有者仍是本句柄时移除——被踢旧会话的清理不得误删顶替者身份（单 ID 单会话）。
     void removeSession(SessionHandle session);
 
     // 在线已注册会话数（ticket 14 统计层聚合用；断开即弃，无历史）
     size_t registeredCount() const;
-
-    // 客户端 ID / 分组名校验（字符集 [A-Za-z0-9_-]，长度 1–32；spec：违反 → 错误码 2/3）。
-    // 非 ASCII 字节（≥0x80，如 UTF-8 中文）逐字节不匹配字符集，天然被拒，无需显式解码。
-    static bool isValidIdentifier(std::string_view id);
 
 private:
     // 注册条目：ClientId 的持有者与注册时锁定的身份详情（分组/类型供监控展示与路由）

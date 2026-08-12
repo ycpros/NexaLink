@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <unordered_set>
 
 #include "protocol/FrameCodec.h"  // kDefaultMaxPacketSize（maxPacketBytes 默认值）
 
@@ -47,11 +46,7 @@ struct ConfigFieldError {
 // messageLineRateLimit / recordMessagePayload / log 段存在与否、类型与否本切片不校验（ticket 15）。
 std::optional<ConfigFieldError> loadServerConfig(const std::string& path, ServerConfig& out);
 
-// 加载 routes.json 的组列表（注册校验数据源，spec：组列表在 routes.json，注册与路由共用）。
-// path: routes.json 路径。
-// 成功返回 nullopt 并填充 out；失败返回首个错误。
-// 职责边界：本切片仅取顶层 groups（注册校验硬依赖）；defaultAction/rules 的 schema 校验
-// 随路由切片（ticket 13）与配置完成切片（ticket 15）实现。
-std::optional<ConfigFieldError> loadGroups(const std::string& path, std::unordered_set<std::string>& out);
+// 注：routes.json 的加载与校验（组列表 + defaultAction + rules）在路由层
+// （router/RuleMatcher.h 的 loadRoutesConfig），注册校验与路由共用同一数据源（spec）。
 
 }  // namespace nexalink

@@ -108,6 +108,44 @@ std::optional<SessionHandle> SessionRegistry::findClient(const std::string& clie
     return it->second.handle;
 }
 
+// 查询会话锁定分组：句柄 → ClientId（m_byHandle）→ Entry（m_byClientId），两表恒等成对维护
+std::optional<std::string> SessionRegistry::groupOf(SessionHandle session) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_byHandle.find(session);
+    if (it == m_byHandle.end()) {
+        return std::nullopt;
+    }
+    const auto entry = m_byClientId.find(it->second);
+    if (entry == m_byClientId.end()) {
+        return std::nullopt;  // 理论不可达（两表由 registerSession/removeSession 成对维护）
+    }
+    return entry->second.groupName;
+}
+
+// 组展开：遍历身份表收集分组匹配的会话句柄（组小、在线会话少，线性扫描即可；
+// 路由目标解析在源会话 poller 线程，锁内取数锁外使用）
+std::vector<SessionHandle> SessionRegistry::handlesInGroup(const std::string& groupName) const {
+    std::vector<SessionHandle> out;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& pr : m_byClientId) {
+        if (pr.second.groupName == groupName) {
+            out.push_back(pr.second.handle);
+        }
+    }
+    return out;
+}
+
+// 全量展开：收集全部注册会话句柄（ALL 目标 / defaultAction=broadcast 用）
+std::vector<SessionHandle> SessionRegistry::allRegisteredHandles() const {
+    std::vector<SessionHandle> out;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    out.reserve(m_byHandle.size());
+    for (const auto& pr : m_byHandle) {
+        out.push_back(pr.first);
+    }
+    return out;
+}
+
 // 断开清理：仅移除「本句柄仍持有」的条目——被踢旧会话断开时 ID 已归顶替者，不得误删（单 ID 单会话）
 void SessionRegistry::removeSession(SessionHandle session) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -127,21 +165,6 @@ void SessionRegistry::removeSession(SessionHandle session) {
 size_t SessionRegistry::registeredCount() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_byClientId.size();
-}
-
-// 校验：长度 1–32 + 逐字节字符集 [A-Za-z0-9_-]
-bool SessionRegistry::isValidIdentifier(std::string_view id) {
-    if (id.empty() || id.size() > kMaxIdentifierLen) {
-        return false;
-    }
-    for (char c : id) {
-        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                        (c >= '0' && c <= '9') || c == '_' || c == '-';
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
 }
 
 }  // namespace nexalink

@@ -204,18 +204,20 @@ void SessionRegistryTest::identifierLengthBoundary() {
     QCOMPARE(static_cast<int>(r.errorCode), static_cast<int>(ErrorCode::GroupNotFound));  // 33B 组名非法
 }
 
-// 静态校验函数：合法/非法字符集逐项（含下划线/连字符/数字/大小写字母）
+// 静态校验函数：合法/非法字符集逐项（含下划线/连字符/数字/大小写字母）。
+// 校验实现移至 protocol/Identifier.h（注册与路由规则校验共用，ticket 13 解耦），
+// 测试沿用全局函数名（using namespace nexalink）
 void SessionRegistryTest::isValidIdentifierCases() {
-    QVERIFY(SessionRegistry::isValidIdentifier("a"));
-    QVERIFY(SessionRegistry::isValidIdentifier("A-Z_0"));
-    QVERIFY(SessionRegistry::isValidIdentifier("SIM-01"));
-    QVERIFY(SessionRegistry::isValidIdentifier(std::string(32, 'x')));
-    QVERIFY(!SessionRegistry::isValidIdentifier(""));
-    QVERIFY(!SessionRegistry::isValidIdentifier(std::string(33, 'x')));
-    QVERIFY(!SessionRegistry::isValidIdentifier("has space"));
-    QVERIFY(!SessionRegistry::isValidIdentifier("dot.in"));
-    QVERIFY(!SessionRegistry::isValidIdentifier("\xE4\xB8\xAD"));  // UTF-8 中文（非 ASCII 字节）
-    QVERIFY(!SessionRegistry::isValidIdentifier("slash/slash"));
+    QVERIFY(isValidIdentifier("a"));
+    QVERIFY(isValidIdentifier("A-Z_0"));
+    QVERIFY(isValidIdentifier("SIM-01"));
+    QVERIFY(isValidIdentifier(std::string(32, 'x')));
+    QVERIFY(!isValidIdentifier(""));
+    QVERIFY(!isValidIdentifier(std::string(33, 'x')));
+    QVERIFY(!isValidIdentifier("has space"));
+    QVERIFY(!isValidIdentifier("dot.in"));
+    QVERIFY(!isValidIdentifier("\xE4\xB8\xAD"));  // UTF-8 中文（非 ASCII 字节）
+    QVERIFY(!isValidIdentifier("slash/slash"));
 }
 
 // ---- 已注册会话放行 ----

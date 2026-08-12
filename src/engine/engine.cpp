@@ -9,7 +9,6 @@
 
 #include <future>      // promise/future（等待服务器对象析构完成）
 #include <stdexcept>   // std::exception
-#include <unordered_set>
 #include <utility>     // move
 
 #include <nlohmann/json.hpp>  // 第三方单头（vendored，MIT）：静态断言用（骨架阶段接入验证）
@@ -20,7 +19,8 @@
 #include "Util/logger.h"         // 日志宏
 #include "Util/util.h"           // toolkit::exeDir（默认配置目录）
 
-#include "config/ServerConfig.h"      // server.json / routes.json 加载与校验
+#include "config/ServerConfig.h"      // server.json 加载与校验
+#include "router/RuleMatcher.h"       // routes.json 加载与校验（组列表 + defaultAction + rules）
 #include "session/ServerSession.h"    // ServerTcpSession / ServerUdpSession / SessionContext
 
 // 静态断言：vendored 版本须为 3.x（与 spec「nlohmann/json 单头」约定一致）
@@ -87,17 +87,18 @@ bool Engine::start(const std::string& configDir) {
         impl.lastError = {StartErrorKind::Config, "server.json: " + err->field + ": " + err->reason};
         return false;
     }
-    // 步骤 2：加载 routes.json 组列表（注册校验数据源；defaultAction/rules 校验随 ticket 13/15）
-    std::unordered_set<std::string> groups;
-    if (const auto err = loadGroups(joinConfigPath(dir, "routes.json"), groups)) {
+    // 步骤 2：加载并校验 routes.json（组列表注册校验数据源 + defaultAction/rules 路由配置；
+    // 控制区 ID 出现在规则 / 规则结构非法 → fail-fast，错误含规则位置，ticket 13）
+    RouteConfig routeCfg;
+    if (const auto err = loadRoutesConfig(joinConfigPath(dir, "routes.json"), routeCfg)) {
         impl.lastError = {StartErrorKind::Config, "routes.json: " + err->field + ": " + err->reason};
         return false;
     }
     // 步骤 3：工作线程数（ZLToolKit 池单例首次创建前生效——EventPollerPool::setPoolSize 仅设静态值，
     // 池已创建时静默不生效；多 Engine 实例/重启场景按已建池运行，框架限制）
     toolkit::EventPollerPool::setPoolSize(cfg.workerThreads);
-    // 步骤 4：创建会话共享上下文（配置 + 注册表；dispatcher 跨生命周期共享）
-    auto ctx = std::make_shared<SessionContext>(cfg, std::move(groups));
+    // 步骤 4：创建会话共享上下文（配置 + 路由配置；dispatcher 跨生命周期共享）
+    auto ctx = std::make_shared<SessionContext>(cfg, std::move(routeCfg));
     ctx->dispatcher = impl.dispatcher;
     // 步骤 5：启动 TCP 监听（失败 → 端口冲突/监听失败，结构化返回）。
     // 会话创建回调（onAcceptConnection 流程内，poller 线程）：注入上下文 + 最大连接数检查 + Connected 事件

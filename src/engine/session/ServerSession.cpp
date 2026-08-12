@@ -18,6 +18,7 @@
 #include "protocol/ControlMessages.h"  // 5 条控制消息载荷编解码
 #include "protocol/MessageRegistry.h"  // classifyMessage（控制区未定义 ID 判定）
 #include "protocol/ProtocolException.h"  // ProtocolException
+#include "router/Router.h"            // Router（路由执行器；SessionContext 持有并接线）
 
 // ---- 会话计数（最大连接数检查）----
 // ObjectStatistic 模板：对象构造 +1 析构 -1 的原子计数（ZLToolKit 惯例，research 6 节）；
@@ -66,8 +67,16 @@ static const char* parseFailureDesc(FrameStatus st) {
 
 // ---- SessionContext ----
 
-SessionContext::SessionContext(ServerConfig cfg, std::unordered_set<std::string> groups)
-    : config(std::move(cfg)), registry(std::move(groups)) {}
+// 构造：注册表取组列表拷贝（组列表小、拷贝成本可忽略；Router 保留完整路由配置——
+// groups 供目标组展开判定，spec：组列表在 routes.json，注册与路由共用）
+SessionContext::SessionContext(ServerConfig cfg, RouteConfig routeCfg)
+    : config(std::move(cfg)),
+      registry(routeCfg.groups),
+      router(std::make_unique<Router>(this, std::move(routeCfg))) {}
+
+// 显式析构（= default）：unique_ptr<Router> 成员在本编译单元析构——Router.h 已在本文件
+// include（完整类型），头文件无需泄漏 Router 定义（Engine 目标仅依赖公共 API 的编译隔离）
+SessionContext::~SessionContext() = default;
 
 SessionHandle SessionContext::allocateHandle() {
     return m_nextHandle.fetch_add(1);
@@ -274,9 +283,11 @@ void ServerSessionBase::handleFrame(const Frame& frame) {
     if (classifyMessage(frame.header.msgId) == MessageClass::Control) {
         return;
     }
-    // 步骤 5：已注册会话的业务/用户区消息：路由层（ticket 13）接线前占位——丢弃 + DebugL
-    DebugL << "business message 0x" << std::hex << frame.header.msgId
-           << std::dec << " from registered session, routing pending ticket 13, dropped";
+    // 步骤 5：已注册会话的业务/用户区消息：路由接线（匹配 → 目标展开 → 投递，ticket 13）。
+    // 控制区消息已在上层分流，永不进路由（spec：控制消息由会话层直接处理）；
+    // 命中规则可观测：Router 日志携带命中规则 priority + 规则序号，RouteMatch 为
+    // ticket 14 消息行/统计轨道的接线数据源（本片会话层不消费返回值）
+    m_ctx->router->route(frame.header.msgId, frame.header.seq, frame.payload, m_handle);
 }
 
 // 注册请求处理：解码 → 状态机裁定 → 注册应答 → 踢旧（注册成功不产生会话事件——
@@ -423,6 +434,12 @@ void ServerSessionBase::sendFrame(uint16_t msgId, uint32_t seq, std::string_view
 void ServerSessionBase::sendFrame(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload) {
     sendFrame(msgId, seq,
               std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()));
+}
+
+// 路由投递：Router 经目标会话 async 投递后在目标 poller 线程调用（发送纪律同 sendFrame——
+// 跨线程 send 不安全，spec：发送一律在 poller 线程执行）；复用编码发送主实现
+void ServerSessionBase::deliverFrame(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload) {
+    sendFrame(msgId, seq, payload);
 }
 
 // 发送错误报告（0x0005；payload：错误码 + 可选描述）
