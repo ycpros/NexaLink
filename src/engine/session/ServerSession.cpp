@@ -176,8 +176,11 @@ void ServerSessionBase::attachContext(std::shared_ptr<SessionContext> ctx) {
     // 步骤 1：分配会话句柄并注册会话表（注册状态机与引擎会话表共用同一标识）
     m_handle = m_ctx->allocateHandle();
     m_ctx->addSession(m_handle, std::static_pointer_cast<ServerSessionBase>(shared_from_this()));
-    // 步骤 2：心跳基线（连接建立即起算，客户端须在阈值内开始心跳）
-    m_lastHeartbeatMs = toolkit::getCurrentMillisecond();
+    // 步骤 2：心跳基线（连接建立即起算，客户端须在阈值内开始心跳；原子写——
+    // 会话建立时刻与心跳起算同刻，ticket 18 快照「连接时长/最后心跳」数据源）
+    const uint64_t nowMs = toolkit::getCurrentMillisecond();
+    m_stats.connectedAtMs.store(nowMs, std::memory_order_relaxed);
+    m_stats.lastHeartbeatMs.store(nowMs, std::memory_order_relaxed);
     // 步骤 3：最大连接数检查（spec：onAcceptConnection 处会话计数检查，超限即 shutdown 错误码 4）。
     // 计数含本会话（构造时已 +1）；被拒连接回错误码 4 错误报告后断开，存量会话不受影响。
     // 断开时机：不能立即 safeShutdown——attachContext 在 TcpServer/UdpServer 的 setOnErr 挂接
@@ -227,6 +230,7 @@ void ServerSessionBase::onError(const toolkit::SockException& err) {
         ev.clientId = std::move(clientId);
         ev.peerIp = get_peer_ip();
         ev.peerPort = get_peer_port();
+        ev.protocol = protocolName();  // 会话协议（ticket 18 客户端管理页协议列数据源）
         ev.reason = err.what();
         m_ctx->dispatcher->dispatch(ev);
     }
@@ -241,7 +245,8 @@ void ServerSessionBase::onManager() {
         return;  // 超限拒绝会话：等待断开，不做心跳管理
     }
     const uint64_t now = toolkit::getCurrentMillisecond();
-    const uint64_t elapsed = now - m_lastHeartbeatMs;
+    // 心跳时间戳为原子（poller 线程写、快照线程读，ticket 18）；本路径 poller 线程读
+    const uint64_t elapsed = now - m_stats.lastHeartbeatMs.load(std::memory_order_relaxed);
     const uint64_t timeoutMs = heartbeatTimeoutMs();
     // 步骤 1：WARN 限频——超过预期周期 2 倍（约两个周期未心跳）先警告一次，收到心跳复位
     //（限频：每会话每心跳周期至多一条）
@@ -337,8 +342,8 @@ void ServerSessionBase::handleHeartbeat(const Frame& frame) {
     // 解码（载荷 <8B → ProtocolException，由 onRecv 统一边界处理）
     const Heartbeat hb = decodeHeartbeat(frame.payload.data(), frame.payload.size());
     const uint64_t now = toolkit::getCurrentMillisecond();
-    // 步骤 1：刷新心跳时间戳与 WARN 限频标记（新周期重新可警告）
-    m_lastHeartbeatMs = now;
+    // 步骤 1：刷新心跳时间戳（原子写——快照线程「最后心跳」列数据源）与 WARN 限频标记（新周期重新可警告）
+    m_stats.lastHeartbeatMs.store(now, std::memory_order_relaxed);
     m_heartbeatWarned = false;
     // 步骤 2：重排精确超时窗口（doDelayTask 单次任务：到期仍未刷新 → 断开）。
     // 取消旧任务：置空强引用，到期自动跳过（research：DelayTask 取消语义）；
@@ -490,14 +495,16 @@ void ServerSessionBase::onHeartbeatTimeout() {
 }
 
 uint64_t ServerSessionBase::heartbeatElapsedMs() const {
-    return toolkit::getCurrentMillisecond() - m_lastHeartbeatMs;
+    return toolkit::getCurrentMillisecond() -
+           m_stats.lastHeartbeatMs.load(std::memory_order_relaxed);
 }
 
 uint64_t ServerSessionBase::heartbeatTimeoutMs() const {
     return static_cast<uint64_t>(m_ctx->config.heartbeatTimeoutSec) * 1000ULL;
 }
 
-// 广播会话事件（clientId 经注册表查询；未注册为空；peek 对端地址）
+// 广播会话事件（clientId 经注册表查询；未注册为空；peek 对端地址；协议随事件携带——
+// ticket 18 客户端管理页占位行协议列）
 void ServerSessionBase::emitEvent(SessionEventType type, std::string reason) {
     SessionEvent ev;
     ev.type = type;
@@ -506,6 +513,7 @@ void ServerSessionBase::emitEvent(SessionEventType type, std::string reason) {
     }
     ev.peerIp = get_peer_ip();
     ev.peerPort = get_peer_port();
+    ev.protocol = protocolName();
     ev.reason = std::move(reason);
     m_ctx->dispatcher->dispatch(ev);
 }

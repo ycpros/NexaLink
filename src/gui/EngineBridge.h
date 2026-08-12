@@ -22,11 +22,7 @@
 
 #include "engine.h"  // nexalink::Engine / SessionEvent / StatsSnapshot / MessageLineEvent / StartError
 
-// 引擎事件负载注册为 Qt 元类型：queued connection 跨线程投递时 Qt 需按类型拷贝参数
-//（research 4.2：Qt 6 仍需声明 + 运行期注册，缺省报 "Cannot queue arguments of type"）
-Q_DECLARE_METATYPE(nexalink::SessionEvent)
-Q_DECLARE_METATYPE(nexalink::StatsSnapshot)
-Q_DECLARE_METATYPE(nexalink::MessageLineEvent)
+#include "QtMetaTypes.h"  // 引擎事件负载元类型声明（Q_DECLARE_METATYPE 单一来源，见该头注释）
 
 // 引擎桥（QObject，GUI 线程创建与使用）。
 // 线程安全：本对象及信号槽仅 GUI 线程使用；引擎回调在引擎内部线程（会话 poller/管理 poller）
@@ -49,9 +45,11 @@ public:
     // 停止服务器（幂等；Engine::stop 同步等待网络资源释放，完成后发射 serverStopped）
     void stopServer();
 
-    // 按客户端 ID 断开会话（GUI「断开所选」预留——ticket 18 客户端管理页消费；
-    // 引擎侧跨线程安全，内部经事件循环投递会话 poller 执行）
+    // 按客户端 ID 断开会话（GUI「断开所选」；引擎侧跨线程安全，内部经事件循环投递会话 poller 执行）
     void kickClient(const QString& clientId);
+
+    // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录；页面启动成功读 server.json 的路径来源）
+    QString configDir() const { return m_configDir; }
 
     // 运行状态指示（运行中/已停止；startServer 成功置 true / stopServer 置 false）
     bool isRunning() const;
@@ -68,6 +66,9 @@ signals:
 
     // 消息行（会话 poller；限速放行后触发，实时消息终端数据源）
     void messageLine(const nexalink::MessageLineEvent& line);
+
+    // 日志行批量（管理 poller 100ms 聚合窗口；系统日志页数据源——引擎日志流经 GUI 通道入界面）
+    void logLines(const std::vector<nexalink::LogLineEvent>& lines);
 
     // 服务器启动成功（运行状态指示切换「运行中」；实例卡读取配置/运行时长起算的时机）
     void serverStarted();

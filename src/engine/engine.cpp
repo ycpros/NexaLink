@@ -22,6 +22,7 @@
 #include "config/ClientsConfig.h"     // clients.json 加载与校验（可选元数据，缺失/空允许）
 #include "config/ConfigPaths.h"       // configFilePath（配置路径平台无关拼接）
 #include "config/ServerConfig.h"      // server.json 加载与校验
+#include "log/GuiLogChannel.h"        // GUI 日志通道（缓冲/限频/批量分发，ticket 18 日志页数据管道）
 #include "router/RuleMatcher.h"       // routes.json 加载与校验（组列表 + defaultAction + rules）
 #include "session/ServerSession.h"    // ServerTcpSession / ServerUdpSession / SessionContext
 #include "stats/Stats.h"              // StatsAggregator（统计聚合：快照 1s 构建与三轨推送①②③）
@@ -34,8 +35,36 @@ namespace nexalink {
 // 骨架阶段初始版本；后续切片完成核心功能后按里程碑递增
 const char* const kEngineVersion = "0.1.0";
 
-// 引擎私有实现：网络服务器 + 会话共享上下文 + 事件分发 + 统计聚合（对外只暴露 Engine 类，
-// 保证头文件不泄漏 ZLToolKit 类型——GUI 目标仅依赖公共 API）
+// 配置日志级别字符串 → ZLToolKit 级别（log 段校验已保证取值合法，ticket 15；
+// fatal 归入 Error——ZLToolKit 无 fatal 级别，fatal 语义最接近错误）
+static toolkit::LogLevel logLevelFromConfig(const std::string& level) {
+    if (level == "trace") {
+        return toolkit::LTrace;
+    }
+    if (level == "debug") {
+        return toolkit::LDebug;
+    }
+    if (level == "warn") {
+        return toolkit::LWarn;
+    }
+    if (level == "error" || level == "fatal") {
+        return toolkit::LError;
+    }
+    return toolkit::LInfo;
+}
+
+// 进程级日志管道（static）：GUI 日志通道与批量分发任务。设计约束（code review 发现，ticket 18
+// 调试记录）——ZLToolKit Logger 通道表（std::map）非线程安全，运行期 add/del 与日志线程的
+// writeChannels 遍历并发会破坏红黑树（实测 SEGFAULT）；通道挂载/卸载必须进程级一次性
+//（与 ZLToolKit 约定一致：通道配置 = 启动期一次性）。多引擎实例共享同一通道（进程内唯一），
+// 回调集合亦共享——单实例 GUI 与串行测试无碍；并发多实例的回调互扰由调用方保证（文档化约定）。
+static std::shared_ptr<GuiLogChannel> s_logSink;  // GUI 日志通道（进程级唯一；首次 Engine 构造创建并挂载）
+static bool s_logSinkAttached = false;            // 通道挂载标记（进程级一次性——运行期增删通道表不安全）
+static bool s_logFlushStarted = false;            // 批量分发任务启动标记（进程级一次；任务自续期至进程退出）
+static bool s_fileChannelAttached = false;        // 文件通道挂载标记（进程级一次性；级别随 start 更新）
+
+// 引擎私有实现：网络服务器 + 会话共享上下文 + 事件分发 + 统计聚合 + 日志管道
+//（对外只暴露 Engine 类，保证头文件不泄漏 ZLToolKit 类型——GUI 目标仅依赖公共 API）
 struct Engine::Impl {
     std::shared_ptr<SessionContext> ctx;           // 会话共享上下文（start 创建 / stop 释放）
     std::shared_ptr<EventDispatcher> dispatcher;   // 会话事件分发（订阅跨 start/stop 存活）
@@ -71,10 +100,22 @@ Engine::Engine() : m_impl(std::make_unique<Impl>()) {
     //（由 clear 显式清除；快照定时任务随 start 启动、stop 取消）
     m_impl->dispatcher = std::make_shared<EventDispatcher>();
     m_impl->stats = std::make_shared<StatsAggregator>();
+    // GUI 日志通道：进程级一次性挂载全局 Logger（收编引擎日志宏输出，
+    // spec：日志自定义输出继承 LogChannel）。进程级标记保证只 add 一次——运行期增删
+    // 通道表与日志线程并发会破坏 ZLToolKit 通道表（code review 发现，见上 static 注释）；
+    // 通道不随实例析构移除（进程退出由 Logger 静态析构/TestMain 显式清理兜底）
+    if (!s_logSinkAttached) {
+        s_logSinkAttached = true;
+        s_logSink = std::make_shared<GuiLogChannel>();
+        toolkit::Logger::Instance().add(s_logSink);
+    }
 }
 
 Engine::~Engine() {
     stop();  // 析构前确保网络资源释放（幂等）
+    // 注：日志通道与批量分发任务为进程级资源（static），不随实例析构移除——
+    // 运行期 del/cancel 与日志线程并发不安全（ZLToolKit 通道表非线程安全），
+    // 进程退出时由 Logger 静态析构/TestMain 显式清理兜底
 }
 
 // 启动服务器：加载配置 → 创建上下文 → 启动 TCP/UDP 监听；任一失败回滚并返回结构化错误
@@ -109,6 +150,23 @@ bool Engine::start(const std::string& configDir) {
     // 步骤 4：工作线程数（ZLToolKit 池单例首次创建前生效——EventPollerPool::setPoolSize 仅设静态值，
     // 池已创建时静默不生效；多 Engine 实例/重启场景按已建池运行，框架限制）
     toolkit::EventPollerPool::setPoolSize(cfg.workerThreads);
+    // 步骤 4.5：日志文件通道（log 段配置消费——logLevel/滚动参数，ticket 15 挂账接入。
+    // 进程级一次性挂载（同 GUI 通道：运行期增删通道表不安全，code review 发现）；
+    // 级别随每次 start 更新（setLevel 为成员赋值，非通道表操作——重启生效语义保留；
+    // 与日志线程并发读写的 int 竞争在 x86 对齐读写下原子，实际无撕裂，框架约束）。
+    // 目录取 ZLToolKit 默认 exe 同目录 log/；文件日志生命周期 = 进程级（不随 stop 移除——
+    // 覆盖整个 GUI 会话，含配置错误排查期）
+    if (!s_fileChannelAttached) {
+        s_fileChannelAttached = true;
+        auto fileChannel = std::make_shared<toolkit::FileChannel>("nexalink-file",
+                                                                  toolkit::exeDir() + "log/",
+                                                                  logLevelFromConfig(cfg.logLevel));
+        fileChannel->setFileMaxSize(cfg.logFileMaxSizeMB);
+        fileChannel->setFileMaxCount(cfg.logFileMaxCount);
+        toolkit::Logger::Instance().add(fileChannel);
+    } else if (auto fileChannel = toolkit::Logger::Instance().get("nexalink-file")) {
+        fileChannel->setLevel(logLevelFromConfig(cfg.logLevel));  // 重启生效：级别随配置更新
+    }
     // 步骤 5：创建会话共享上下文（配置 + 路由配置；dispatcher/stats 跨生命周期共享，
     // 先于监听启动注入——首个会话建立前聚合器入口已可用）
     auto ctx = std::make_shared<SessionContext>(cfg, std::move(routeCfg));
@@ -125,6 +183,7 @@ bool Engine::start(const std::string& configDir) {
                                            });
     } catch (const std::exception& ex) {
         // TCP 监听失败（端口占用/地址无效）：服务器对象未完成启动，直接释放
+        //（文件通道为进程级资源，不随失败回滚——启动失败日志照常落盘，便于排查）
         impl.lastError = {StartErrorKind::PortConflict, std::string("TCP 监听失败: ") + ex.what()};
         releaseServers(std::move(tcpServer), nullptr);
         return false;
@@ -137,7 +196,8 @@ bool Engine::start(const std::string& configDir) {
                                                session->attachContext(ctx);
                                            });
     } catch (const std::exception& ex) {
-        // 回滚：释放已启动的 TCP 监听（移到管理 poller 析构，避免主线程析构网络对象）
+        // 回滚：释放已启动的 TCP 监听（移到管理 poller 析构，避免主线程析构网络对象；
+        // 文件通道为进程级资源，不随失败回滚——同 TCP 失败路径）
         impl.lastError = {StartErrorKind::PortConflict, std::string("UDP 监听失败: ") + ex.what()};
         releaseServers(std::move(tcpServer), nullptr);
         return false;
@@ -153,6 +213,19 @@ bool Engine::start(const std::string& configDir) {
             stats->tick();
             return 1000;  // 续期：每秒一次（spec：三轨推送①——统计快照 1s 一次）
         });
+    // 步骤 8.5：日志批量分发定时任务（管理 poller 100ms 聚合窗口，进程级一次——任务自续期
+    // 至进程退出，跨 start/stop 存活：stop 后的引擎日志（如 stopped 行）仍能分发到界面。
+    // 闭包持 s_logSink 强引用，进程退出时随 poller 静态析构取消——无泄漏无悬垂）
+    if (!s_logFlushStarted) {
+        s_logFlushStarted = true;
+        toolkit::EventPollerPool::Instance().getFirstPoller()->doDelayTask(
+            100, []() -> uint64_t {
+                if (s_logSink) {
+                    s_logSink->flush();
+                }
+                return 100;  // 续期：100ms 聚合窗口（批量分发，日志页刷新 ~10Hz 合并）
+            });
+    }
     impl.running = true;
     impl.lastError = {};
     InfoL << "NexaLink server listening on tcp " << cfg.listenAddr << ":" << cfg.tcpPort
@@ -199,6 +272,8 @@ void Engine::stop() {
     // 步骤 4：清空上下文（注册表/会话表；延迟删除中的 UDP 会话仍持 ctx 引用，引用计数兜底释放）
     impl.ctx.reset();
     impl.lastError = {};
+    // 注：文件日志通道为进程级资源（不随 stop 移除——运行期增删通道表不安全，见 static 注释；
+    // 文件日志覆盖整个进程会话，stop 后的日志仍落盘）
     InfoL << "NexaLink server stopped";
 }
 
@@ -232,6 +307,22 @@ void Engine::addMessageLineCallback(MessageLineCallback cb) {
 // 清空全部消息行订阅（跨线程安全）
 void Engine::clearMessageLineCallbacks() {
     m_impl->stats->clearMessageLineCallbacks();
+}
+
+// 订阅日志行（批量回调集合；跨线程安全——GUI 日志通道（进程级）挂载全局 Logger 后收编
+// 全部引擎日志，100ms 聚合窗口在管理 poller 触发；订阅在 start 前后均可，stop 后保留。
+// 进程级通道：多引擎实例共享回调集合——单实例 GUI 与串行测试无碍，并发多实例由调用方保证）
+void Engine::addLogLineCallback(LogLineCallback cb) {
+    if (cb && s_logSink) {
+        s_logSink->addCallback(std::move(cb));
+    }
+}
+
+// 清空全部日志行订阅（跨线程安全）
+void Engine::clearLogLineCallbacks() {
+    if (s_logSink) {
+        s_logSink->clearCallbacks();
+    }
 }
 
 // 按客户端 ID 断开会话：注册表定位句柄 → 会话表定位对象 → 事件循环投递到会话 poller 执行

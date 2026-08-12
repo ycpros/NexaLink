@@ -5,6 +5,7 @@
 #   session/   ServerSession/UdpSession（ZLToolKit 子类）
 #   router/    规则匹配、目标展开、投递（ticket 13）
 #   stats/     计数器、处理延迟、1s 快照（ticket 14）
+#   log/       日志管道：GUI 日志通道（缓冲/限频/批量分发，ticket 18）
 #   config/    三份 JSON 加载与校验（nlohmann/json；server.json 会话字段已接入，其余随 ticket 15）
 add_library(nexalink_engine STATIC
     engine.cpp
@@ -30,6 +31,8 @@ add_library(nexalink_engine STATIC
     router/Router.h
     stats/Stats.cpp
     stats/Stats.h
+    log/GuiLogChannel.cpp
+    log/GuiLogChannel.h
     config/ServerConfig.cpp
     config/ServerConfig.h
     config/ClientsConfig.cpp

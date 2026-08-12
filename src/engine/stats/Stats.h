@@ -27,12 +27,17 @@ struct SessionContext;  // 前置声明：tick 遍历会话表/注册表/路由�
                         // 声明用 struct 与 ServerSession.h 定义保持一致（MSVC C4099 风格警告）
 
 // 会话级累计统计（每会话一份；写入仅在本会话 poller 线程，快照构建线程跨线程读——
-// 原子成员保证无数据竞争；spec：自研计数器，仅在线会话，断开即弃）
+// 原子成员保证无数据竞争；spec：自研计数器，仅在线会话，断开即弃）。
+// connectedAtMs/lastHeartbeatMs（ticket 18 扩展）：心跳时间戳原为会话普通成员，快照线程
+// 新增读取后改原子——poller 线程写（attachContext/心跳）、快照线程读（tick），
+// 原子成员统一统计数据的跨线程访问语义（时钟 = 服务器毫秒时钟 getCurrentMillisecond）
 struct SessionStats {
     std::atomic<uint64_t> rxBytes{0};  // 接收字节累计（TCP 为组帧前原始读量 / UDP 为 datagram 量）
     std::atomic<uint64_t> rxMsgs{0};   // 接收消息累计（解析成功帧数：控制 + 业务）
     std::atomic<uint64_t> txBytes{0};  // 发送字节累计（完整线上帧字节数）
     std::atomic<uint64_t> txMsgs{0};   // 发送消息累计（发送帧数）
+    std::atomic<uint64_t> connectedAtMs{0};    // 会话建立时刻（服务器毫秒时钟；attachContext 记录）
+    std::atomic<uint64_t> lastHeartbeatMs{0};  // 最近心跳到达时刻（服务器毫秒时钟；连接建立时起算，心跳刷新）
 };
 
 // StatsAggregator 是统计层核心：全局聚合（在线数/速率/心跳超时/解析失败/路由丢弃）、

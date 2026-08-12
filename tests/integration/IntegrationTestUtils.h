@@ -117,6 +117,17 @@ public:
         return n;
     }
 
+    // 指定类型 + 会话协议（"TCP"/"UDP"，ticket 18 事件协议字段）的事件是否已出现
+    bool hasProtocol(SessionEventType type, const QString& protocol) const {
+        QMutexLocker lock(&m_mutex);
+        for (const SessionEvent& ev : m_events) {
+            if (ev.type == type && QString::fromStdString(ev.protocol) == protocol) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // 等待指定类型事件出现（轮询，timeoutMs 上限；失败返回 false）
     bool waitFor(SessionEventType type, const QString& clientId = QString(), int timeoutMs = 8000) {
         QElapsedTimer t;

@@ -18,7 +18,9 @@
 class QAction;
 class QLabel;
 
+class ClientsPage;
 class EngineBridge;
+class LogsPage;
 class OverviewPage;
 
 // 管理控制台主窗口。
@@ -60,6 +62,8 @@ private:
     QString m_configDir;         // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录）
     EngineBridge* m_bridge = nullptr;  // 引擎桥（GUI→引擎唯一通道；QObject 子对象）
     OverviewPage* m_overview = nullptr;  // 总览页（QTabWidget 首页，ticket 17 交付主体）
+    ClientsPage* m_clients = nullptr;    // 客户端管理页（ticket 18：表格/搜索/过滤/断开）
+    LogsPage* m_logs = nullptr;          // 系统日志页（ticket 18：统一日志流/过滤/搜索）
 
     QAction* m_startAction = nullptr;  // 「启动服务器」动作（工具栏；运行中禁用）
     QAction* m_stopAction = nullptr;   // 「停止服务器」动作（工具栏；停止时禁用）

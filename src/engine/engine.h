@@ -34,16 +34,24 @@ struct SessionEvent {
     std::string clientId;   // 已注册会话的客户端 ID（未注册/被拒连接为空串）
     std::string peerIp;     // 对端 IP（文本形式，IPv4/IPv6 随 ZLToolKit SockInfo）
     uint16_t peerPort = 0;  // 对端端口
+    std::string protocol;   // 会话协议（"TCP"/"UDP"，会话类型；ticket 18 客户端管理页协议列数据源）
     std::string reason;     // 断开原因描述（Connected 时为空）
 };
 
 // 会话统计行（统计快照 per-session 条目；总览页「最近客户端」表与客户端列表 RX/TX 列数据源。
 // 口径（ticket 03 定案）：字节 = 完整线上帧（帧头+载荷+CRC）或 TCP 原始读量；消息数 = 解析成功的帧数；
-// 速率 = 相邻快照累计值差值 / 窗口时长（1s 窗口）；累计值只增不减，断开即弃）
+// 速率 = 相邻快照累计值差值 / 窗口时长（1s 窗口）；累计值只增不减，断开即弃。
+// 身份/时序字段（ticket 18 扩展）：protocol/groupName 为会话身份展示列数据源；
+// connectedAtMs/lastHeartbeatMs 为服务器毫秒时钟（getCurrentMillisecond），GUI 以快照 timestampMs
+// 差值派生「连接时长/最后心跳/心跳状态」——引擎只给原始时间戳，状态语义归展示层（ticket 17 挂账关闭）
 struct SessionStatsRow {
     std::string clientId;      // 客户端 ID（未注册会话为空串）
     std::string peerIp;        // 对端 IP（文本形式）
     uint16_t peerPort = 0;     // 对端端口
+    std::string protocol;      // 会话协议（"TCP"/"UDP"，会话类型；ticket 18 协议列）
+    std::string groupName;     // 注册时锁定的分组（未注册会话为空串；注册表查询）
+    uint64_t connectedAtMs = 0;    // 会话建立时刻（服务器毫秒时钟；attachContext 记录）
+    uint64_t lastHeartbeatMs = 0;  // 最近心跳到达时刻（服务器毫秒时钟；连接建立时起算，心跳刷新）
     uint64_t rxBytes = 0;      // 接收字节累计（TCP 含组帧前原始流，UDP 为 datagram 量）
     uint64_t txBytes = 0;      // 发送字节累计（完整线上帧字节数）
     uint64_t rxMsgs = 0;       // 接收消息累计（解析成功帧数：控制 + 业务）
@@ -88,7 +96,24 @@ struct MessageLineEvent {
     std::string detail;          // 结果描述（如 "→ 2 targets [rule#0 p10]" / "drop: unmatched"）
 };
 
-// 启动错误分类（spec：配置错误详情 / 端口冲突 / 初始化失败）
+// 日志级别（与 ZLToolKit LogLevel 数值一一对应；引擎公共头不泄漏 ZLToolKit 类型——
+// GUI 目标仅依赖公共 API，ticket 18 系统日志页级别过滤数据源）
+enum class LogLevel {
+    Trace = 0,  // 跟踪（最细粒度；界面过滤最低到 Debug——Trace 不进入日志页）
+    Debug,      // 调试
+    Info,       // 信息
+    Warn,       // 警告
+    Error,      // 错误
+};
+
+// 日志行事件（GUI 系统日志页数据源；spec：日志自定义输出继承 LogChannel——
+// 引擎 GUI 日志通道聚合后批量回调，GUI 包装为 Qt 信号）。
+// 批量语义：引擎按固定窗口（100ms）聚合通道收到的日志行后一次性回调，
+// 高频日志只产生低频回调（「日志通道不阻塞引擎」：异步 + 限频不丢关键日志，ticket 18 验收）
+struct LogLineEvent {
+    LogLevel level = LogLevel::Info;  // 日志级别（GUI 级别过滤判定依据）
+    std::string text;                 // 格式化完整行（时间/级别/线程/文件:行/内容，通道 format 产物）
+};
 enum class StartErrorKind {
     None = 0,        // 无错误
     Config,          // 配置错误（文件缺失 / JSON 非法 / 字段缺失、类型错或范围错）
@@ -115,6 +140,7 @@ public:
     using SessionEventCallback = std::function<void(const SessionEvent&)>;
     using StatsSnapshotCallback = std::function<void(const StatsSnapshot&)>;  // 统计快照（1s 一次）
     using MessageLineCallback = std::function<void(const MessageLineEvent&)>;  // 消息行（限速放行后触发）
+    using LogLineCallback = std::function<void(const std::vector<LogLineEvent>&)>;  // 日志行（100ms 聚合批量）
 
     // 构造引擎（PIMPL：网络资源延迟到 start 创建；事件分发器随构造建立，订阅可先于启动登记）
     Engine();
@@ -152,6 +178,19 @@ public:
 
     // 清空全部消息行订阅（GUI 关闭时调用；跨线程安全）
     void clearMessageLineCallbacks();
+
+    // 订阅日志行（回调集合；任意线程订阅）。批量回调：GUI 日志通道（LogChannel 子类，进程级
+    // 一次性挂载全局 Logger——ZLToolKit 通道表非线程安全，运行期增删会与日志线程并发破坏通道表）
+    // 按 100ms 窗口聚合，管理 poller 线程触发——回调须快速返回且不得抛异常
+    //（引擎侧有异常保护，阻塞回调会拖慢 poller 线程；GUI 侧包装为 Qt 信号）。
+    // 限频语义（ticket 18 验收「不丢关键日志」）：通道缓冲满时优先丢弃非关键（Debug/Info）行，
+    // 关键行（Warn/Error）只可能在全缓冲均为关键行的极端场景被覆盖。
+    // 进程级共享：多引擎实例共享同一通道与回调集合——单实例 GUI 与串行测试无碍，
+    // 并发多实例的回调互扰由调用方保证
+    void addLogLineCallback(LogLineCallback cb);
+
+    // 清空全部日志行订阅（GUI 关闭时调用；跨线程安全）
+    void clearLogLineCallbacks();
 
     // 按客户端 ID 断开会话（GUI「断开所选」；跨线程安全——注册表定位 → 会话表定位 →
     // 经事件循环投递到会话 poller 线程执行，spec：发送纪律——引擎对外命令一律经 EventPoller::async 投递）。

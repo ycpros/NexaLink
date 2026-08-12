@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 日志图标：文档 + 左侧三行文字（系统日志页 tab；描边浅色适配暗色主题） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#d8dfe8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>
+  <line x1="9" y1="8" x2="15" y2="8"/>
+  <line x1="9" y1="12" x2="15" y2="12"/>
+  <line x1="9" y1="16" x2="13" y2="16"/>
+</svg>

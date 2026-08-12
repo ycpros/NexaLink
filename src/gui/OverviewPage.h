@@ -17,6 +17,8 @@
 
 #include "engine.h"  // SessionEvent / StatsSnapshot / MessageLineEvent（槽参数类型）
 
+#include "QtMetaTypes.h"  // 事件负载元类型声明（moc 拼接 TU 中先于引擎桥展开，见该头注释）
+
 class QGroupBox;
 class QLabel;
 class QPlainTextEdit;

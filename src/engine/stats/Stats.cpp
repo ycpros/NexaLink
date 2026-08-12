@@ -138,6 +138,11 @@ void StatsAggregator::tick() {
         row.clientId = ctx->registry.clientIdOf(handle).value_or(std::string());
         row.peerIp = session->get_peer_ip();
         row.peerPort = session->get_peer_port();
+        // 身份/时序字段（ticket 18 客户端管理页列数据源：协议/分组/连接时长/最后心跳）
+        row.protocol = session->protocolName();
+        row.groupName = ctx->registry.groupOf(handle).value_or(std::string());
+        row.connectedAtMs = st.connectedAtMs.load(std::memory_order_relaxed);
+        row.lastHeartbeatMs = st.lastHeartbeatMs.load(std::memory_order_relaxed);
         row.rxBytes = st.rxBytes.load(std::memory_order_relaxed);
         row.txBytes = st.txBytes.load(std::memory_order_relaxed);
         row.rxMsgs = st.rxMsgs.load(std::memory_order_relaxed);

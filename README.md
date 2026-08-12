@@ -10,8 +10,10 @@ MVP 已具备可交付形态：按本文档即可构建、运行并完成一次�
 - **服务器内核**（nexalink_engine，纯 C++17 静态库）：自定义二进制协议（帧头 + CRC32）、
   TCP/UDP 双协议监听、客户端注册（仅 ID 无凭据）、应用层心跳与断线检测、按优先级规则表的消息路由
   （单播/组播/广播）、会话级统计与监控数据三轨推送
-- **管理控制台**（nexalink_gui，Qt Widgets）：总览页——实时统计卡、服务器实例卡、自绘流量图、
-  最近客户端表、实时消息终端、系统事件区；工具栏启动/停止服务器（客户端管理页与系统日志页为后续切片）
+- **管理控制台**（nexalink_gui，Qt Widgets）：三页——总览页（实时统计卡、服务器实例卡、自绘流量图、
+  最近客户端表、实时消息终端、系统事件区）、客户端管理页（在线会话表格：ID/IP/协议/分组/状态/连接时长/
+  最后心跳/RX/TX，搜索与协议/状态过滤、选中断开异常客户端）、系统日志页（引擎与应用统一日志流、
+  级别过滤/搜索/暂停滚动/清空/行数上限）；工具栏启动/停止服务器
 - **三份 JSON 配置**：server.json / clients.json / routes.json，启动加载、配置错误 fail-fast
 - **模拟客户端工具** tx_cli：命令行发任意帧/注册/心跳/模拟断开/解析失败帧，兼作测试与现场调试
 
@@ -137,7 +139,7 @@ nexalink_gui.exe --config-dir D:/deploy-config
 ├── src/
 │   ├── engine/                          nexalink_engine 静态库（纯 C++17，不依赖 Qt）
 │   │   ├── protocol/ session/ router/ stats/ config/
-│   └── gui/                             nexalink_gui 管理控制台（Qt Widgets，总览页）
+│   └── gui/                             nexalink_gui 管理控制台（Qt Widgets，总览/客户端管理/系统日志三页）
 ├── tools/tx_cli/                        tx_cli 模拟客户端（可执行）
 ├── tests/                               nexalink_tests（ctest：unit/ + integration/）
 ├── third_party/nlohmann/                nlohmann/json 单头（vendored，MIT）

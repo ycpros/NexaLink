@@ -300,3 +300,66 @@ void StatsEngineApiIntegrationTest::callbackLifecycleAcrossThreads() {
     // 重新订阅后快照继续流动
     QVERIFY(m_stats->waitForSnapshots(before + 1, 5000));
 }
+
+// ---- ticket 18 扩展：快照行身份/时序字段（协议/分组/连接时长/最后心跳，客户端管理页列数据源）----
+
+// TCP/UDP 会话各一：快照行 protocol 按会话类型、groupName 按注册锁定分组；
+// connectedAtMs 固定（连接时长单调源）、lastHeartbeatMs 随心跳刷新（均 ≤ 快照时间戳）
+void StatsEngineApiIntegrationTest::snapshotRowCarriesIdentityAndTiming() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient tcpClient;
+    QVERIFY(tcpClient.connectTo(m_tcpPort));
+    QVERIFY(tcpClient.registerClient("ROW-TCP", "SIM", ErrorCode::Ok));
+    UdpTestClient udpClient;
+    QVERIFY(udpClient.bindAndTarget(m_udpPort));
+    QVERIFY(udpClient.registerClient("ROW-UDP", "SIM", ErrorCode::Ok));
+    QVERIFY(m_stats->waitForSnapshots(2, 5000));
+    const StatsSnapshot s1 = m_stats->latest();
+    const auto tcpRow1 = findRow("ROW-TCP", s1);
+    const auto udpRow = findRow("ROW-UDP", s1);
+    QVERIFY(tcpRow1.has_value());
+    QVERIFY(udpRow.has_value());
+    // 协议：TCP/UDP 会话类型正确（客户端管理页协议列数据源）
+    QCOMPARE(QString::fromStdString(tcpRow1->protocol), QStringLiteral("TCP"));
+    QCOMPARE(QString::fromStdString(udpRow->protocol), QStringLiteral("UDP"));
+    // 分组：注册时锁定的分组（注册表查询；未注册会话为空串）
+    QCOMPARE(QString::fromStdString(tcpRow1->groupName), QStringLiteral("SIM"));
+    QCOMPARE(QString::fromStdString(udpRow->groupName), QStringLiteral("SIM"));
+    // 时序字段有效性：建立/心跳均不晚于快照时刻（连接先于快照）；建立时刻 > 0（已注入）
+    QVERIFY(tcpRow1->connectedAtMs > 0);
+    QVERIFY(tcpRow1->connectedAtMs <= s1.timestampMs);
+    QVERIFY(tcpRow1->lastHeartbeatMs > 0);
+    QVERIFY(tcpRow1->lastHeartbeatMs <= s1.timestampMs);
+    // 心跳刷新：等待 ≥200ms（毫秒分辨率可区分）后发心跳 → 最后心跳晚于基线、建立时刻不变
+    QTest::qWait(200);
+    QVERIFY(tcpClient.sendHeartbeat());
+    QVERIFY(m_stats->waitForSnapshots(m_stats->snapshotCount() + 1, 5000));
+    const StatsSnapshot s2 = m_stats->latest();
+    const auto tcpRow2 = findRow("ROW-TCP", s2);
+    QVERIFY(tcpRow2.has_value());
+    QVERIFY(tcpRow2->lastHeartbeatMs > tcpRow1->lastHeartbeatMs);
+    QCOMPARE(tcpRow2->connectedAtMs, tcpRow1->connectedAtMs);
+    // 连接时长派生源：建立时刻 ≤ 快照时刻且差值合理（< 10s，测试窗口内）
+    QVERIFY(s2.timestampMs - tcpRow2->connectedAtMs < 10000);
+}
+
+// ---- ticket 18 扩展：会话事件携带协议字段（TCP/UDP，客户端管理页占位行协议列数据源）----
+
+void StatsEngineApiIntegrationTest::sessionEventCarriesProtocol() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    // TCP 会话：连接事件协议 = TCP；断开事件（onError 路径）同字段
+    TcpTestClient tcpClient;
+    QVERIFY(tcpClient.connectTo(m_tcpPort));
+    QVERIFY(tcpClient.registerClient("EVT-PROTO", "SIM", ErrorCode::Ok));
+    QVERIFY(m_events->waitFor(SessionEventType::Connected, QString(), 5000));
+    QVERIFY(m_events->hasProtocol(SessionEventType::Connected, QStringLiteral("TCP")));
+    tcpClient.disconnect();
+    QVERIFY(m_events->waitFor(SessionEventType::Disconnected, QStringLiteral("EVT-PROTO"), 8000));
+    QVERIFY(m_events->hasProtocol(SessionEventType::Disconnected, QStringLiteral("TCP")));
+    // UDP 会话：首包创建会话的 Connected 事件协议 = UDP（注册前事件，clientId 为空）
+    UdpTestClient udpClient;
+    QVERIFY(udpClient.bindAndTarget(m_udpPort));
+    QVERIFY(udpClient.registerClient("EVT-UDP", "SIM", ErrorCode::Ok));
+    QVERIFY(m_events->waitFor(SessionEventType::Connected, QString(), 8000));
+    QVERIFY(m_events->hasProtocol(SessionEventType::Connected, QStringLiteral("UDP")));
+}

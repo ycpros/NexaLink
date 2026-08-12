@@ -18,7 +18,9 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 
+#include "ClientsPage.h"
 #include "EngineBridge.h"
+#include "LogsPage.h"
 #include "OverviewPage.h"
 
 MainWindow::MainWindow(const QString& configDir, QWidget* parent)
@@ -35,11 +37,17 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     // 步骤 2：工具栏（状态指示 + 启动/停止）
     setupToolBar();
 
-    // 步骤 3：页面承载（QTabWidget；ticket 17 只交付总览页，客户端/日志页随 ticket 18）
+    // 步骤 3：页面承载（QTabWidget；三页——总览/客户端管理/系统日志，ticket 18 补齐后两页）
     auto* tabs = new QTabWidget(this);
     m_overview = new OverviewPage(m_configDir, tabs);
     tabs->addTab(m_overview, QIcon(QStringLiteral(":/icons/server.svg")),
                  QStringLiteral("总览"));
+    m_clients = new ClientsPage(m_bridge, tabs);
+    tabs->addTab(m_clients, QIcon(QStringLiteral(":/icons/clients.svg")),
+                 QStringLiteral("客户端管理"));
+    m_logs = new LogsPage(tabs);
+    tabs->addTab(m_logs, QIcon(QStringLiteral(":/icons/logs.svg")),
+                 QStringLiteral("系统日志"));
     setCentralWidget(tabs);
 
     // 步骤 4：引擎桥 → 页面信号接线（queued 投递 GUI 线程，数据流方向见各注释）
@@ -58,6 +66,29 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     // EngineBridge → OverviewPage: 服务器已停止，动态字段清零 + 页面数据清空
     connect(m_bridge, &EngineBridge::serverStopped,
             m_overview, &OverviewPage::onServerStopped);
+
+    // EngineBridge → ClientsPage: 统计快照（1s 一次），客户端表全量同步（节流刷新）
+    connect(m_bridge, &EngineBridge::statsSnapshot,
+            m_clients, &ClientsPage::onStatsSnapshot);
+    // EngineBridge → ClientsPage: 会话事件（即推），占位行插入/断开立即移除
+    connect(m_bridge, &EngineBridge::sessionEvent,
+            m_clients, &ClientsPage::onSessionEvent);
+    // EngineBridge → ClientsPage: 服务器启动成功，心跳阈值注入 + 数据窗口重置
+    connect(m_bridge, &EngineBridge::serverStarted,
+            m_clients, &ClientsPage::onServerStarted);
+    // EngineBridge → ClientsPage: 服务器已停止，表格清空（统计生命周期断开即弃）
+    connect(m_bridge, &EngineBridge::serverStopped,
+            m_clients, &ClientsPage::onServerStopped);
+
+    // EngineBridge → LogsPage: 日志行批量（100ms 聚合），统一日志流追加（过滤/裁剪/暂停滚动）
+    connect(m_bridge, &EngineBridge::logLines,
+            m_logs, &LogsPage::onLogLines);
+
+    // ClientsPage → MainWindow: 断开结果状态栏反馈（命令反馈不静默吞错）
+    connect(m_clients, &ClientsPage::statusMessage,
+            this, [this](const QString& message) {
+                statusBar()->showMessage(message, 5000);
+            });
 
     // 步骤 5：引擎桥 → 主窗口（状态指示 + 按钮互斥 + 状态栏反馈）
     // EngineBridge → MainWindow: 启动成功，切换「运行中」指示

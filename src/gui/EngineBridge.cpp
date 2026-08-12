@@ -16,6 +16,9 @@ EngineBridge::EngineBridge(const QString& configDir, QObject* parent)
     qRegisterMetaType<nexalink::SessionEvent>();
     qRegisterMetaType<nexalink::StatsSnapshot>();
     qRegisterMetaType<nexalink::MessageLineEvent>();
+    qRegisterMetaType<nexalink::LogLineEvent>();
+    // 批量日志行（std::vector 内建元类型：元素已注册，queued 投递按元素拷贝构造 vector 副本）
+    qRegisterMetaType<std::vector<nexalink::LogLineEvent>>();
 
     // 引擎事件订阅：回调在引擎内部线程触发，函数体仅发信号（Qt 跨线程 AutoConnection
     // 自动转 queued 投递 GUI 线程；回调快速返回，不阻塞 poller——engine.h 线程安全语义）。
@@ -29,6 +32,9 @@ EngineBridge::EngineBridge(const QString& configDir, QObject* parent)
     m_engine.addMessageLineCallback([this](const nexalink::MessageLineEvent& line) {
         emit messageLine(line);
     });
+    m_engine.addLogLineCallback([this](const std::vector<nexalink::LogLineEvent>& lines) {
+        emit logLines(lines);
+    });
 }
 
 EngineBridge::~EngineBridge() {
@@ -37,6 +43,7 @@ EngineBridge::~EngineBridge() {
     m_engine.clearSessionEventCallbacks();
     m_engine.clearStatsSnapshotCallbacks();
     m_engine.clearMessageLineCallbacks();
+    m_engine.clearLogLineCallbacks();
 }
 
 bool EngineBridge::startServer() {

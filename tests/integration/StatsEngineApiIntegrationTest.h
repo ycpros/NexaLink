@@ -107,6 +107,11 @@ private slots:
     // 验收 9：统计与事件回调从非引擎线程安全调用（订阅/清空跨线程，快照持续流动）
     void callbackLifecycleAcrossThreads();
 
+    // ticket 18 扩展：快照行身份/时序字段（协议/分组/连接时长/最后心跳，客户端管理页列数据源）
+    void snapshotRowCarriesIdentityAndTiming();
+    // ticket 18 扩展：会话事件携带协议字段（TCP/UDP，客户端管理页占位行协议列数据源）
+    void sessionEventCarriesProtocol();
+
 private:
     // 默认测试配置（加速版心跳：周期 1s / 阈值 4s；消息行限速可参数化覆盖）
     QJsonObject defaultServerConfig(int lineRateLimit = 100) const;

@@ -131,6 +131,10 @@ public:
     // 会话统计访问（统计快照构建线程读取；累计计数器为原子成员，跨线程安全）
     const SessionStats& stats() const { return m_stats; }
 
+    // 会话协议名（"TCP"/"UDP"；ticket 18 客户端管理页协议列数据源——
+    // 快照行/会话事件共用，子类 override（UDP 返回 "UDP"，基类恒 "TCP"））
+    virtual const char* protocolName() const { return "TCP"; }
+
 protected:
     // 构造。sock: 网络套接字（ZLToolKit 会话模板要求该签名）。
     // 上下文经 attachContext 注入（构造时配置尚不可得，如最大包长注入组帧器）
@@ -202,7 +206,6 @@ private:
     // 投递断开会话命令（踢旧/引擎踢出共用）：定位会话后经事件循环投递到其 poller 线程执行
     void kickHandle(SessionHandle handle, const std::string& reason);
 
-    uint64_t m_lastHeartbeatMs = 0;              // 最近心跳到达时间（毫秒；attachContext 起算，心跳刷新）
     bool m_heartbeatWarned = false;              // 本心跳周期是否已 WARN（限频；收到心跳复位）
     bool m_heartbeatTimeoutKicked = false;       // 心跳超时断开标记（onError 事件分类用，幂等保护）
     bool m_rejected = false;                     // 超限拒绝标记（错误码 4 已回，不再处理任何帧/事件）
@@ -239,6 +242,9 @@ class ServerUdpSession : public ServerSessionBase {
 public:
     explicit ServerUdpSession(const toolkit::Socket::Ptr& sock);
     ~ServerUdpSession() override;
+
+    // 会话协议名（快照行/会话事件协议列；UDP 覆写，基类恒 "TCP"）
+    const char* protocolName() const override { return "UDP"; }
 
     // UDP 收包入口：datagram 解析 → 分发；统一异常边界同 TCP
     void onRecv(const toolkit::Buffer::Ptr& buf) override;

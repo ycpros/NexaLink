@@ -23,6 +23,7 @@
 #include "ServerConfigTest.h"
 #include "SessionRegistryTest.h"
 #include "integration/ConfigurationIntegrationTest.h"
+#include "integration/LogEngineApiIntegrationTest.h"
 #include "integration/RoutingIntegrationTest.h"
 #include "integration/SessionLayerIntegrationTest.h"
 #include "integration/StatsEngineApiIntegrationTest.h"
@@ -46,6 +47,7 @@ int main(int argc, char* argv[]) {
     StatsEngineApiIntegrationTest statsTest;  // 统计与引擎公共 API 集成测试（ticket 14 验收）
     ConfigurationIntegrationTest configTest;  // 配置体系集成测试：示例配置开箱即跑（ticket 15 验收）
     TxCliIntegrationTest txCliTest;           // tx_cli 端到端集成测试：工具进程全链路（ticket 16 验收）
+    LogEngineApiIntegrationTest logTest;      // 引擎日志通道集成测试：批量回调/级别映射（ticket 18 验收 7）
     status |= QTest::qExec(&scaffoldTest, argc, argv);
     status |= QTest::qExec(&protocolTest, argc, argv);
     status |= QTest::qExec(&controlTest, argc, argv);
@@ -60,11 +62,16 @@ int main(int argc, char* argv[]) {
     status |= QTest::qExec(&statsTest, argc, argv);
     status |= QTest::qExec(&configTest, argc, argv);
     status |= QTest::qExec(&txCliTest, argc, argv);
+    status |= QTest::qExec(&logTest, argc, argv);
     // 显式释放日志资源（writer 线程 + 挂载的 channels）：全局单例的静态析构顺序与 Qt
-    // 清理顺序不可控，先于 main 返回完成 ZLToolKit Logger 的全部清理，避免退出阶段竞态
+    // 清理顺序不可控，先于 main 返回完成 ZLToolKit Logger 的全部清理，避免退出阶段竞态。
+    // 顺序约束：先置空 writer（日志线程 join 退出），再删通道——运行期删除通道与日志线程
+    // 并发会破坏通道表（ticket 18 调试记录：writeChannels 遍历中增删 → SEGFAULT）
     toolkit::Logger::Instance().setWriter(nullptr);
     toolkit::Logger::Instance().del("TestLogCollector");
     toolkit::Logger::Instance().del("TestLogCollectorTxCli");
     toolkit::Logger::Instance().del("ConsoleChannel");
+    toolkit::Logger::Instance().del("nexalink-gui");
+    toolkit::Logger::Instance().del("nexalink-file");
     return status;
 }
