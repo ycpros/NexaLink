@@ -9,6 +9,10 @@
 add_library(nexalink_engine STATIC
     engine.cpp
     engine.h
+    protocol/FrameCodec.cpp
+    protocol/FrameCodec.h
+    protocol/FrameAssembler.cpp
+    protocol/FrameAssembler.h
 )
 
 # 公共头路径：下游 include <engine.h> / <protocol/...> 等

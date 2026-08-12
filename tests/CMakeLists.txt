@@ -3,7 +3,8 @@
 # 布局（ticket 08）：
 #   unit/         纯 engine 单元测试（帧编解码/路由匹配/注册状态机，不碰网络）
 #   integration/  集成测试（test 进程内起真 TCP/UDP 服务器全流程）
-# 骨架阶段仅占位用例（验证 ctest 链路与 engine 链接）；真实用例由后续切片填充。
+# main 唯一性：QTEST_MAIN 每进程仅限一个，测试类统一在 unit/TestMain.cpp 注册聚合运行；
+# 新增测试类 = 新增 .h/.cpp 对（类声明入 .h）+ TestMain.cpp 注册一行。
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Test)
 
 set(CMAKE_AUTOMOC ON)

@@ -58,7 +58,7 @@ Status: ready-for-agent
 ### 引擎（nexalink_engine，纯 C++17 静态库，不依赖 Qt）
 
 **协议层**
-- 帧格式（帧头 12B，大端）：Magic `0xAA55`(2B) + Ver(1B，帧协议版本，当前 1) + Flags(1B，bit0 预留 QoS 位，接收方忽略未知位) + MsgId(2B) + Seq(4B) + Len(4B)；**CRC32 附包尾**，覆盖头+载荷；最大包长可配（默认 8MB）
+- 帧格式（帧头 14B，大端；修订说明见 ticket 10 备注）：Magic `0xAA55`(2B) + Ver(1B，帧协议版本，当前 1) + Flags(1B，bit0 预留 QoS 位，接收方忽略未知位) + MsgId(2B) + Seq(4B) + Len(4B)；**CRC32 附包尾**（IEEE 802.3 CRC-32，zlib 兼容，反射多项式 0xEDB88320，校验向量 "123456789"→0xCBF43926；变体选择见 ticket 10 备注），覆盖头+载荷；最大包长可配（默认 8MB）
 - TCP 粘包/半包组帧由引擎自建 `FrameAssembler`（定长头 + Len 字段拼接；ZLToolKit 无组帧组件，onRecv 一次回调 = 一次读，Buffer 数据区复用不可缓存——组帧必须拷贝数据）；UDP 单 datagram = 一帧，同一解析器
 - 消息 ID 三段分区：`0x0000` 保留 / `0x0001–0x0FFF` 控制 / `0x1000–0xEFFF` 业务（内置示例区）/ `0xF000–0xFFFF` 用户自定义
 - 内置 ID→名称注册表（const 表，控制消息 + 业务示例 ID），供监控显示与路由校验；路由规则以十六进制字符串引用 ID

@@ -21,7 +21,7 @@ _Avoid_: 连接对象、套接字
 _Avoid_: 频道、集群
 
 **帧 Frame**:
-线上传输单元：定长 12B 头（Magic AA55 / Ver / Flags / MsgId / Seq / Len，大端）+ 载荷 + CRC32 尾部；TCP 流与 UDP datagram 使用同一格式（UDP 单 datagram = 一帧）。
+线上传输单元：定长 14B 头（Magic AA55 / Ver / Flags / MsgId / Seq / Len，大端）+ 载荷 + CRC32 尾部；TCP 流与 UDP datagram 使用同一格式（UDP 单 datagram = 一帧）。
 _Avoid_: 包、报文段
 
 **消息 Message**:
