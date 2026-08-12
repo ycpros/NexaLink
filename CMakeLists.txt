@@ -66,7 +66,9 @@ FetchContent_MakeAvailable(ZLToolKit)
 # ctest 注册（enable_testing 须在 add_subdirectory(tests) 之前）
 enable_testing()
 
+# 子目录顺序：tx_cli 先于 gui——发布目录部署（cmake/DeployQt.cmake）复制 tx_cli 到
+# GUI exe 同目录（ticket 08 决策 6），configure 时 tx_cli 目标须已存在（add_dependencies 前提）
 add_subdirectory(src/engine)
-add_subdirectory(src/gui)
 add_subdirectory(tools/tx_cli)
+add_subdirectory(src/gui)
 add_subdirectory(tests)
