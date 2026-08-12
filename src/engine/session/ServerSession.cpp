@@ -213,10 +213,15 @@ void ServerSessionBase::onError(const toolkit::SockException& err) {
     if (!m_ctx) {
         return;
     }
-    // 步骤 1：取身份快照——注册表清理后不可再查 clientId，断开事件的展示字段须先拷贝
+    // 步骤 1：取身份快照——注册表清理后不可再查 clientId/clientType，
+    // 断开事件的展示字段须先拷贝（ticket 20：断开事件携带注册类型）
     std::string clientId;
+    uint8_t clientType = kClientTypeUnknown;
     if (const auto id = m_ctx->registry.clientIdOf(m_handle)) {
         clientId = *id;
+    }
+    if (const auto ctype = m_ctx->registry.clientTypeOf(m_handle)) {
+        clientType = *ctype;
     }
     // 步骤 2：注册身份清理（仅当本句柄仍持有该 ID 时移除）
     m_ctx->registry.removeSession(m_handle);
@@ -228,6 +233,7 @@ void ServerSessionBase::onError(const toolkit::SockException& err) {
         ev.type = m_heartbeatTimeoutKicked ? SessionEventType::HeartbeatTimeout
                                            : SessionEventType::Disconnected;
         ev.clientId = std::move(clientId);
+        ev.clientType = clientType;
         ev.peerIp = get_peer_ip();
         ev.peerPort = get_peer_port();
         ev.protocol = protocolName();  // 会话协议（ticket 18 客户端管理页协议列数据源）
@@ -503,13 +509,16 @@ uint64_t ServerSessionBase::heartbeatTimeoutMs() const {
     return static_cast<uint64_t>(m_ctx->config.heartbeatTimeoutSec) * 1000ULL;
 }
 
-// 广播会话事件（clientId 经注册表查询；未注册为空；peek 对端地址；协议随事件携带——
-// ticket 18 客户端管理页占位行协议列）
+// 广播会话事件（clientId/clientType 经注册表查询；未注册 clientId 为空、类型为未知哨兵；
+// peek 对端地址；协议随事件携带——ticket 18 客户端管理页占位行协议列，ticket 20 类型列）
 void ServerSessionBase::emitEvent(SessionEventType type, std::string reason) {
     SessionEvent ev;
     ev.type = type;
     if (const auto id = m_ctx->registry.clientIdOf(m_handle)) {
         ev.clientId = *id;
+    }
+    if (const auto clientType = m_ctx->registry.clientTypeOf(m_handle)) {
+        ev.clientType = *clientType;  // 已注册会话携带注册载荷类型；未注册保持未知哨兵
     }
     ev.peerIp = get_peer_ip();
     ev.peerPort = get_peer_port();

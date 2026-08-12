@@ -40,9 +40,10 @@ void ClientsTableModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
         const QString key = rowKey(ip, row.peerPort);
         const int existing = indexOf(key);
         if (existing >= 0) {
-            // 更新已有行（ID 可能由占位行的空变为已注册；字节/速率取快照现值）
+            // 更新已有行（ID/类型可能由占位行的空变为已注册；字节/速率取快照现值）
             ClientRow& target = m_rows[static_cast<size_t>(existing)];
             target.clientId = QString::fromStdString(row.clientId);
+            target.clientType = row.clientType;
             target.rxBytes = row.rxBytes;
             target.txBytes = row.txBytes;
             target.rxRate = row.rxBytesPerSec;
@@ -53,8 +54,9 @@ void ClientsTableModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
             // 插入新行（连接事件先到的占位行已被上面合并；此处为快照直见的新会话）
             const int rowIndex = static_cast<int>(m_rows.size());
             beginInsertRows(QModelIndex(), rowIndex, rowIndex);
-            m_rows.push_back(ClientRow{QString::fromStdString(row.clientId), ip, row.peerPort,
-                                       row.rxBytes, row.txBytes, row.rxBytesPerSec, row.txBytesPerSec});
+            m_rows.push_back(ClientRow{QString::fromStdString(row.clientId), row.clientType, ip,
+                                       row.peerPort, row.rxBytes, row.txBytes,
+                                       row.rxBytesPerSec, row.txBytesPerSec});
             endInsertRows();
         }
     }
@@ -77,15 +79,17 @@ void ClientsTableModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
     }
 }
 
-// 会话连接事件：按 (IP,端口) 插入占位行（注册前 clientId 为空，显示「未注册」；
-// 下一快照按同键合并填充 ID 与统计——连接与注册之间无独立事件（ticket 12 裁定））
+// 会话连接事件：按 (IP,端口) 插入占位行（注册前 clientId 为空，显示「未注册」、
+// 类型为未知——连接事件在注册前（attachContext），类型待下一快照合并填充；
+// 下一快照按同键合并填充 ID/类型与统计——连接与注册之间无独立事件（ticket 12 裁定））
 void ClientsTableModel::onSessionConnected(const QString& ip, quint16 port) {
     if (indexOf(rowKey(ip, port)) >= 0) {
         return;  // 已存在（快照先行到达）：不重复插入
     }
     const int rowIndex = static_cast<int>(m_rows.size());
     beginInsertRows(QModelIndex(), rowIndex, rowIndex);
-    m_rows.push_back(ClientRow{QString(), ip, port, 0, 0, 0, 0});
+    m_rows.push_back(ClientRow{QString(), static_cast<quint8>(nexalink::kClientTypeUnknown), ip,
+                               port, 0, 0, 0, 0});
     endInsertRows();
 }
 
@@ -132,6 +136,9 @@ QVariant ClientsTableModel::data(const QModelIndex& index, int role) const {
         return row.clientId.isEmpty() ? QVariant(QStringLiteral("未注册")) : QVariant(row.clientId);
     case ColIp:
         return QVariant(rowKey(row.ip, row.port));
+    case ColType:
+        // 类型列：注册载荷枚举中文名（未知/未注册由 formatClientType 归一为「—」）
+        return QVariant(nexalink_gui::formatClientType(row.clientType));
     case ColStatus:
         return QVariant(QStringLiteral("在线"));  // 模型只含在线会话（断开即移除），恒在线
     case ColRxBytes:
@@ -155,6 +162,7 @@ QVariant ClientsTableModel::headerData(int section, Qt::Orientation orientation,
     switch (section) {
     case ColClientId: return QVariant(QStringLiteral("客户端 ID"));
     case ColIp: return QVariant(QStringLiteral("IP 地址"));
+    case ColType: return QVariant(QStringLiteral("类型"));
     case ColStatus: return QVariant(QStringLiteral("状态"));
     case ColRxBytes: return QVariant(QStringLiteral("RX 累计"));
     case ColTxBytes: return QVariant(QStringLiteral("TX 累计"));

@@ -128,6 +128,19 @@ public:
         return false;
     }
 
+    // 指定类型 + 客户端 ID + 客户端类型的事件是否已出现（clientId 为空 = 不约束；
+    // clientType = 注册载荷枚举原值，ticket 20 事件 clientType 字段）
+    bool hasClientType(SessionEventType type, const QString& clientId, uint8_t clientType) const {
+        QMutexLocker lock(&m_mutex);
+        for (const SessionEvent& ev : m_events) {
+            if (ev.type == type && ev.clientType == clientType &&
+                (clientId.isEmpty() || QString::fromStdString(ev.clientId) == clientId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // 等待指定类型事件出现（轮询，timeoutMs 上限；失败返回 false）
     bool waitFor(SessionEventType type, const QString& clientId = QString(), int timeoutMs = 8000) {
         QElapsedTimer t;
@@ -221,12 +234,20 @@ public:
         }
     }
 
-    // 注册（发注册请求 + 收注册应答；expected 断言结果码）
+    // 注册（发注册请求 + 收注册应答；expected 断言结果码；类型缺省仿真节点——既有用例兼容）
     bool registerClient(const std::string& clientId, const std::string& groupName, ErrorCode expected) {
+        return registerClient(clientId, groupName, static_cast<uint8_t>(ClientType::SimNode),
+                              expected);
+    }
+
+    // 注册（重载：显式指定客户端类型——ticket 20 类型列集成测试用；clientType 原值发送，
+    // 未知枚举值可测「容忍未知类型」路径）
+    bool registerClient(const std::string& clientId, const std::string& groupName,
+                        uint8_t clientType, ErrorCode expected) {
         RegRequest req;
         req.clientId = clientId;
         req.groupName = groupName;
-        req.clientType = static_cast<uint8_t>(ClientType::SimNode);
+        req.clientType = clientType;
         FrameHeader h;
         h.ver = kFrameProtocolVersion;
         h.msgId = kMsgIdRegRequest;
@@ -331,12 +352,19 @@ public:
                               static_cast<size_t>(data.size()), out, kDefaultMaxPacketSize) == FrameStatus::Ok;
     }
 
-    // 注册（发注册请求 + 收注册应答）
+    // 注册（发注册请求 + 收注册应答；expected 断言结果码；类型缺省通用——既有用例兼容）
     bool registerClient(const std::string& clientId, const std::string& groupName, ErrorCode expected) {
+        return registerClient(clientId, groupName, static_cast<uint8_t>(ClientType::Generic),
+                              expected);
+    }
+
+    // 注册（重载：显式指定客户端类型——ticket 20 类型列集成测试用；clientType 原值发送）
+    bool registerClient(const std::string& clientId, const std::string& groupName,
+                        uint8_t clientType, ErrorCode expected) {
         RegRequest req;
         req.clientId = clientId;
         req.groupName = groupName;
-        req.clientType = static_cast<uint8_t>(ClientType::Generic);
+        req.clientType = clientType;
         FrameHeader h;
         h.ver = kFrameProtocolVersion;
         h.msgId = kMsgIdRegRequest;

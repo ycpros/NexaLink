@@ -363,3 +363,84 @@ void StatsEngineApiIntegrationTest::sessionEventCarriesProtocol() {
     QVERIFY(m_events->waitFor(SessionEventType::Connected, QString(), 8000));
     QVERIFY(m_events->hasProtocol(SessionEventType::Connected, QStringLiteral("UDP")));
 }
+
+// ---- ticket 20 扩展：快照行携带 clientType（注册载荷类型原样；未注册会话为未知哨兵）----
+
+// 四种已知类型各注册一个 TCP 客户端 + 一个未知枚举值（7，容忍原样保留）+ 一个
+// 只连接不注册的会话：快照行 clientType 与注册载荷一致，未注册会话为未知哨兵
+void StatsEngineApiIntegrationTest::snapshotRowCarriesClientType() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient sim;
+    QVERIFY(sim.connectTo(m_tcpPort));
+    QVERIFY(sim.registerClient("TYPE-SIM", "SIM", static_cast<uint8_t>(ClientType::SimNode),
+                               ErrorCode::Ok));
+    TcpTestClient display;
+    QVERIFY(display.connectTo(m_tcpPort));
+    QVERIFY(display.registerClient("TYPE-DISPLAY", "SIM", static_cast<uint8_t>(ClientType::Display),
+                                   ErrorCode::Ok));
+    TcpTestClient sensor;
+    QVERIFY(sensor.connectTo(m_tcpPort));
+    QVERIFY(sensor.registerClient("TYPE-SENSOR", "SIM", static_cast<uint8_t>(ClientType::Sensor),
+                                  ErrorCode::Ok));
+    TcpTestClient generic;
+    QVERIFY(generic.connectTo(m_tcpPort));
+    QVERIFY(generic.registerClient("TYPE-GENERIC", "SIM", static_cast<uint8_t>(ClientType::Generic),
+                                   ErrorCode::Ok));
+    // 未知枚举值 7：注册成功（容忍未知类型）且快照行原值保留——类型列「—」的数据路径
+    TcpTestClient unknown;
+    QVERIFY(unknown.connectTo(m_tcpPort));
+    QVERIFY(unknown.registerClient("TYPE-UNKNOWN", "SIM", 7, ErrorCode::Ok));
+    // 未注册会话：只连接不注册（clientId 为空串，类型应为未知哨兵）
+    TcpTestClient unregistered;
+    QVERIFY(unregistered.connectTo(m_tcpPort));
+    QVERIFY(m_stats->waitForSnapshots(2, 5000));
+    const StatsSnapshot snap = m_stats->latest();
+    // 已知四种类型：clientType 与注册载荷原值一致
+    const auto simRow = findRow("TYPE-SIM", snap);
+    const auto displayRow = findRow("TYPE-DISPLAY", snap);
+    const auto sensorRow = findRow("TYPE-SENSOR", snap);
+    const auto genericRow = findRow("TYPE-GENERIC", snap);
+    QVERIFY(simRow.has_value());
+    QVERIFY(displayRow.has_value());
+    QVERIFY(sensorRow.has_value());
+    QVERIFY(genericRow.has_value());
+    QCOMPARE(simRow->clientType, static_cast<uint8_t>(ClientType::SimNode));
+    QCOMPARE(displayRow->clientType, static_cast<uint8_t>(ClientType::Display));
+    QCOMPARE(sensorRow->clientType, static_cast<uint8_t>(ClientType::Sensor));
+    QCOMPARE(genericRow->clientType, static_cast<uint8_t>(ClientType::Generic));
+    // 未知枚举值：原值保留（容忍未知类型，不归一化）
+    const auto unknownRow = findRow("TYPE-UNKNOWN", snap);
+    QVERIFY(unknownRow.has_value());
+    QCOMPARE(unknownRow->clientType, static_cast<uint8_t>(7));
+    // 未注册会话：clientId 为空 + 类型为未知哨兵（spec：未注册为未知）
+    const auto unregRow = findRow(QString(), snap);
+    QVERIFY(unregRow.has_value());
+    QCOMPARE(unregRow->clientType, static_cast<uint8_t>(nexalink::kClientTypeUnknown));
+}
+
+// ---- ticket 20 扩展：会话事件携带 clientType（Connected 注册前为未知；断开事件携带注册类型）----
+
+void StatsEngineApiIntegrationTest::sessionEventCarriesClientType() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    // Connected 事件在 attachContext 触发（注册之前）：clientType 为未知哨兵
+    TcpTestClient sim;
+    QVERIFY(sim.connectTo(m_tcpPort));
+    QVERIFY(m_events->waitFor(SessionEventType::Connected, QString(), 5000));
+    QVERIFY(m_events->hasClientType(SessionEventType::Connected, QString(),
+                                    nexalink::kClientTypeUnknown));
+    // 注册后断开：Disconnected 事件携带注册载荷类型（onError 身份快照——注册表清理前拷贝）
+    QVERIFY(sim.registerClient("EVT-TYPE", "SIM", static_cast<uint8_t>(ClientType::Sensor),
+                               ErrorCode::Ok));
+    sim.disconnect();
+    QVERIFY(m_events->waitFor(SessionEventType::Disconnected, QStringLiteral("EVT-TYPE"), 8000));
+    QVERIFY(m_events->hasClientType(SessionEventType::Disconnected, QStringLiteral("EVT-TYPE"),
+                                    static_cast<uint8_t>(ClientType::Sensor)));
+    // 未知枚举值注册后断开：类型原值保留（与快照行同哲学）
+    TcpTestClient unknown;
+    QVERIFY(unknown.connectTo(m_tcpPort));
+    QVERIFY(unknown.registerClient("EVT-UNKNOWN", "SIM", 9, ErrorCode::Ok));
+    unknown.disconnect();
+    QVERIFY(m_events->waitFor(SessionEventType::Disconnected, QStringLiteral("EVT-UNKNOWN"), 8000));
+    QVERIFY(m_events->hasClientType(SessionEventType::Disconnected, QStringLiteral("EVT-UNKNOWN"),
+                                    static_cast<uint8_t>(9)));
+}

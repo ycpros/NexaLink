@@ -49,9 +49,10 @@ void ClientsPageModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
         const QString key = rowKey(ip, row.peerPort);
         const int existing = indexOf(key);
         if (existing >= 0) {
-            // 更新已有行（ID 可能由占位行的空变为已注册；身份/统计取快照现值）
+            // 更新已有行（ID/类型可能由占位行的空变为已注册；身份/统计取快照现值）
             ClientsPageRow& target = m_rows[static_cast<size_t>(existing)];
             target.clientId = QString::fromStdString(row.clientId);
+            target.clientType = row.clientType;
             target.protocol = QString::fromStdString(row.protocol);
             target.groupName = QString::fromStdString(row.groupName);
             target.connectedAtMs = row.connectedAtMs;
@@ -65,7 +66,7 @@ void ClientsPageModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
             const int rowIndex = static_cast<int>(m_rows.size());
             beginInsertRows(QModelIndex(), rowIndex, rowIndex);
             m_rows.push_back(ClientsPageRow{
-                QString::fromStdString(row.clientId), ip, row.peerPort,
+                QString::fromStdString(row.clientId), row.clientType, ip, row.peerPort,
                 QString::fromStdString(row.protocol), QString::fromStdString(row.groupName),
                 row.connectedAtMs, row.lastHeartbeatMs, row.rxBytes, row.txBytes});
             endInsertRows();
@@ -90,7 +91,8 @@ void ClientsPageModel::applySnapshot(const nexalink::StatsSnapshot& snap) {
     }
 }
 
-// 会话连接事件：按 (IP,端口) 插入占位行（注册前 clientId 为空，显示「未注册」；
+// 会话连接事件：按 (IP,端口) 插入占位行（注册前 clientId 为空，显示「未注册」、
+// 类型为未知——连接事件在注册前（attachContext），类型待下一快照合并填充；
 // 协议随事件携带——ticket 18 引擎扩展字段；分组/统计待下一快照合并填充）
 void ClientsPageModel::onSessionConnected(const nexalink::SessionEvent& ev) {
     const QString ip = QString::fromStdString(ev.peerIp);
@@ -99,8 +101,8 @@ void ClientsPageModel::onSessionConnected(const nexalink::SessionEvent& ev) {
     }
     const int rowIndex = static_cast<int>(m_rows.size());
     beginInsertRows(QModelIndex(), rowIndex, rowIndex);
-    m_rows.push_back(ClientsPageRow{QString(), ip, ev.peerPort,
-                                    QString::fromStdString(ev.protocol), QString(),
+    m_rows.push_back(ClientsPageRow{QString(), static_cast<quint8>(nexalink::kClientTypeUnknown), ip,
+                                    ev.peerPort, QString::fromStdString(ev.protocol), QString(),
                                     0, 0, 0, 0});
     endInsertRows();
 }
@@ -224,6 +226,9 @@ QVariant ClientsPageModel::data(const QModelIndex& index, int role) const {
         return QVariant(rowKey(row.ip, row.port));
     case ColProtocol:
         return QVariant(row.protocol);
+    case ColType:
+        // 类型列：注册载荷枚举中文名（未知/未注册由 formatClientType 归一为「—」）
+        return QVariant(nexalink_gui::formatClientType(row.clientType));
     case ColGroup:
         return row.groupName.isEmpty() ? QVariant(QStringLiteral("—")) : QVariant(row.groupName);
     case ColStatus:
@@ -258,6 +263,7 @@ QVariant ClientsPageModel::headerData(int section, Qt::Orientation orientation, 
     case ColClientId: return QVariant(QStringLiteral("客户端 ID"));
     case ColIp: return QVariant(QStringLiteral("IP"));
     case ColProtocol: return QVariant(QStringLiteral("协议"));
+    case ColType: return QVariant(QStringLiteral("类型"));
     case ColGroup: return QVariant(QStringLiteral("分组"));
     case ColStatus: return QVariant(QStringLiteral("状态"));
     case ColConnectedAt: return QVariant(QStringLiteral("连接时长"));

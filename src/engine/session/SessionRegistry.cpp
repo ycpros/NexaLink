@@ -122,6 +122,21 @@ std::optional<std::string> SessionRegistry::groupOf(SessionHandle session) const
     return entry->second.groupName;
 }
 
+// 查询会话锁定客户端类型：句柄 → ClientId（m_byHandle）→ Entry（m_byClientId），
+// 与 groupOf 同构（两表恒等成对维护）
+std::optional<uint8_t> SessionRegistry::clientTypeOf(SessionHandle session) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_byHandle.find(session);
+    if (it == m_byHandle.end()) {
+        return std::nullopt;
+    }
+    const auto entry = m_byClientId.find(it->second);
+    if (entry == m_byClientId.end()) {
+        return std::nullopt;  // 理论不可达（两表由 registerSession/removeSession 成对维护）
+    }
+    return entry->second.clientType;
+}
+
 // 组展开：遍历身份表收集分组匹配的会话句柄（组小、在线会话少，线性扫描即可；
 // 路由目标解析在源会话 poller 线程，锁内取数锁外使用）
 std::vector<SessionHandle> SessionRegistry::handlesInGroup(const std::string& groupName) const {

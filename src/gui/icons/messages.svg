@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 消息监控图标：双向消息箭头（RX/TX 收发语义，对应消息监控页 hex 流展示） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#d8dfe8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="4" y1="8" x2="20" y2="8"/>
+  <polyline points="16,4 20,8 16,12"/>
+  <line x1="20" y1="16" x2="4" y2="16"/>
+  <polyline points="8,12 4,16 8,20"/>
+</svg>

@@ -112,6 +112,11 @@ private slots:
     // ticket 18 扩展：会话事件携带协议字段（TCP/UDP，客户端管理页占位行协议列数据源）
     void sessionEventCarriesProtocol();
 
+    // ticket 20 扩展：快照行携带 clientType（注册载荷类型原样；未注册会话为未知哨兵）
+    void snapshotRowCarriesClientType();
+    // ticket 20 扩展：会话事件携带 clientType（Connected 未注册为未知；断开事件携带注册类型）
+    void sessionEventCarriesClientType();
+
 private:
     // 默认测试配置（加速版心跳：周期 1s / 阈值 4s；消息行限速可参数化覆盖）
     QJsonObject defaultServerConfig(int lineRateLimit = 100) const;

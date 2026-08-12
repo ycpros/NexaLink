@@ -74,6 +74,11 @@ public:
     // 返回值为拷贝（字符串 ≤32B），锁内取数锁外使用安全。
     std::optional<std::string> groupOf(SessionHandle session) const;
 
+    // 查询会话注册时锁定的客户端类型（监控展示用；未注册返回 nullopt）。
+    // 返回值为注册载荷原值字节（未知枚举值原样保留——容忍未知类型，与解码哲学一致），
+    // 调用方以 kClientTypeUnknown（engine.h）表示未注册
+    std::optional<uint8_t> clientTypeOf(SessionHandle session) const;
+
     // 查询某组的全部在线会话句柄（路由目标组展开用；组名不存在/无在线成员返回空）。
     // 返回值为拷贝（句柄集合），锁内取数锁外使用安全。
     std::vector<SessionHandle> handlesInGroup(const std::string& groupName) const;

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 消息路由图标：路由节点分叉（中心节点向多目标分发，对应路由规则语义） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#d8dfe8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="3.5"/>
+  <line x1="3" y1="5" x2="9" y2="10.5"/>
+  <line x1="15" y1="13.5" x2="21" y2="19"/>
+  <line x1="15" y1="10.5" x2="21" y2="5"/>
+  <circle cx="3" cy="5" r="1.5"/>
+  <circle cx="21" cy="19" r="1.5"/>
+  <circle cx="21" cy="5" r="1.5"/>
+</svg>

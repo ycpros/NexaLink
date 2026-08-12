@@ -1,56 +1,95 @@
 /**
  * @file MainWindow.cpp
- * @brief 管理控制台主窗口实现：工具栏/页面接线/启动失败分级/关闭清理。
+ * @brief 管理控制台主窗口实现：侧边栏/顶栏/页面堆栈构建、导航切换、启停控制、启动失败分级、关闭清理。
  *
  * @project NexaLink Server
  */
 
 #include "MainWindow.h"
 
-#include <QAction>
-#include <QApplication>
 #include <QCloseEvent>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QListWidget>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QStackedWidget>
 #include <QStatusBar>
-#include <QTabWidget>
-#include <QToolBar>
 #include <QVBoxLayout>
+
+#include <iterator>  // std::size（导航表长度）
 
 #include "ClientsPage.h"
 #include "EngineBridge.h"
 #include "LogsPage.h"
 #include "OverviewPage.h"
+#include "PlaceholderPage.h"
+
+namespace {
+
+// 页面导航表：侧边栏导航项与顶栏标题/面包屑的单一来源（与原型信息架构一致——
+// 原型数据页映射：总览页标题「服务器总览」+ 面包屑「总览」，其余页面同名）。
+// 顺序 = 侧边栏显示顺序 = QStackedWidget 页面顺序（导航 index 与页面 index 一一对应）
+struct PageInfo {
+    const char* navText;  // 侧边栏导航文本
+    const char* icon;     // 导航图标 QRC 路径
+    const char* title;    // 顶栏页面标题
+    const char* crumb;    // 面包屑末段（页面名）
+};
+
+const PageInfo kPages[] = {
+    {"总览", ":/icons/server.svg", "服务器总览", "总览"},
+    {"客户端管理", ":/icons/clients.svg", "客户端管理", "客户端管理"},
+    {"消息监控", ":/icons/messages.svg", "消息监控", "消息监控"},
+    {"消息路由", ":/icons/routes.svg", "消息路由", "消息路由"},
+    {"系统日志", ":/icons/logs.svg", "系统日志", "系统日志"},
+    {"服务器配置", ":/icons/settings.svg", "服务器配置", "服务器配置"},
+};
+
+// 占位页交付说明（消息监控/消息路由/服务器配置；内容取自 spec 页面描述——
+// 三页随 21/23/25 填充，占位只说明页面将提供什么，不含未定案细节）
+const char kPlaceholderMessages[] =
+    "实时业务消息 hex 流（方向标签/时间戳/消息 ID/序号/长度/截断报文 + "
+    "过滤/暂停/清空/导出）——随 ticket 21 交付";
+const char kPlaceholderRoutes[] =
+    "路由规则表（优先级/消息/来源/目标/状态 + 启用禁用）与路由模型示意——随 ticket 23 交付";
+const char kPlaceholderSettings[] =
+    "server.json 全字段表单（网络设置/会话与协议）与即时校验、保存写回重启生效——随 ticket 25 交付";
+
+}  // namespace
 
 MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     : QMainWindow(parent), m_configDir(configDir) {
-    // 窗口标题：产品名 + 角色（运行状态由工具栏指示，不占标题栏）
+    // 窗口标题：产品名 + 角色（运行状态由顶栏状态 pill 指示，不占标题栏）
     setWindowTitle(QStringLiteral("NexaLink 管理控制台"));
-    // 默认尺寸：骨架阶段取原型页面宽高比例，按三页布局自适应（跨平台纪律：不假设 DPI）
-    resize(1100, 720);
+    // 默认尺寸：导航骨架 + 六页布局（侧边栏 200px + 页面区；跨平台纪律：不假设 DPI）
+    resize(1240, 780);
 
     // 步骤 1：引擎桥（引擎事件 → Qt 信号；configDir 接线——ticket 16 挂账：
     // GUI 的 --config-dir 经 Engine::start 生效，此处为最终接线点）
     m_bridge = new EngineBridge(m_configDir, this);
 
-    // 步骤 2：工具栏（状态指示 + 启动/停止）
-    setupToolBar();
+    // 步骤 2：中央容器（左侧边栏 + 右区：顶栏 + 页面堆栈）
+    auto* central = new QWidget(this);
+    auto* rootLayout = new QHBoxLayout(central);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+    auto* sidebar = buildSidebar();  // 侧边栏（品牌区 + 导航 + 底部信息；固定宽）
+    rootLayout->addWidget(sidebar);
+    auto* rightArea = new QWidget(central);
+    auto* rightLayout = new QVBoxLayout(rightArea);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(0);
+    setupTopBar();  // 顶栏（页面标题 + 面包屑 + 状态 pill + 启停按钮）
+    rightLayout->addWidget(m_topBar);
+    setupPages();   // 页面堆栈（六页，与导航同序）
+    rightLayout->addWidget(m_pages, 1);
+    rootLayout->addWidget(rightArea, 1);
+    setCentralWidget(central);
 
-    // 步骤 3：页面承载（QTabWidget；三页——总览/客户端管理/系统日志，ticket 18 补齐后两页）
-    auto* tabs = new QTabWidget(this);
-    m_overview = new OverviewPage(m_configDir, tabs);
-    tabs->addTab(m_overview, QIcon(QStringLiteral(":/icons/server.svg")),
-                 QStringLiteral("总览"));
-    m_clients = new ClientsPage(m_bridge, tabs);
-    tabs->addTab(m_clients, QIcon(QStringLiteral(":/icons/clients.svg")),
-                 QStringLiteral("客户端管理"));
-    m_logs = new LogsPage(tabs);
-    tabs->addTab(m_logs, QIcon(QStringLiteral(":/icons/logs.svg")),
-                 QStringLiteral("系统日志"));
-    setCentralWidget(tabs);
-
-    // 步骤 4：引擎桥 → 页面信号接线（queued 投递 GUI 线程，数据流方向见各注释）
+    // 步骤 3：引擎桥 → 页面信号接线（queued 投递 GUI 线程，数据流方向见各注释）
     // EngineBridge → OverviewPage: 统计快照（1s 一次），统计卡/实例卡/流量图/客户端表/丢弃提示
     connect(m_bridge, &EngineBridge::statsSnapshot,
             m_overview, &OverviewPage::onStatsSnapshot);
@@ -90,7 +129,7 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
                 statusBar()->showMessage(message, 5000);
             });
 
-    // 步骤 5：引擎桥 → 主窗口（状态指示 + 按钮互斥 + 状态栏反馈）
+    // 步骤 4：引擎桥 → 主窗口（状态指示 + 按钮互斥 + 状态栏反馈）
     // EngineBridge → MainWindow: 启动成功，切换「运行中」指示
     connect(m_bridge, &EngineBridge::serverStarted,
             this, &MainWindow::onServerStarted);
@@ -98,7 +137,9 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     connect(m_bridge, &EngineBridge::serverStopped,
             this, &MainWindow::onServerStopped);
 
-    // 初始状态：已停止（启动由用户点击触发，spec 用户故事 1/10）
+    // 初始状态：导航选中首页（触发标题/面包屑初始化）+ 服务器已停止
+    //（启动由用户点击触发，spec 用户故事 1/10）
+    m_navList->setCurrentRow(0);
     setStatusIndicator(false);
 }
 
@@ -109,35 +150,145 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->accept();
 }
 
-// 工具栏：状态指示（圆点 + 文本）+ 启动/停止动作（QRC 图标）
-void MainWindow::setupToolBar() {
-    auto* toolbar = addToolBar(QStringLiteral("服务器控制"));
-    toolbar->setMovable(false);
-    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+// 侧边栏：品牌区（logo 块 + 产品名 + 副标）+ 导航列表（6 项）+ 底部版本信息
+QWidget* MainWindow::buildSidebar() {
+    auto* sidebar = new QWidget(this);
+    sidebar->setObjectName(QStringLiteral("sidebar"));
+    sidebar->setFixedWidth(200);
+    auto* layout = new QVBoxLayout(sidebar);
+    layout->setContentsMargins(0, 16, 0, 12);
+    layout->setSpacing(4);
 
-    // 状态指示：圆点（QSS 绘制，运行绿 #41d17d / 停止红 #ff6577，同原型状态点配色）
-    m_statusDot = new QLabel(this);
+    // 品牌区：logo（QSS 圆形蓝底白字）+ 产品名 + 副标（原型 brand 区结构：
+    // logo 块 + h1 产品名 + small 副标；产品名用 NexaLink，副标「通信服务器管理控制台」）
+    auto* brandLayout = new QHBoxLayout;
+    brandLayout->setContentsMargins(16, 0, 16, 12);
+    brandLayout->setSpacing(10);
+    auto* logo = new QLabel(QStringLiteral("NL"), sidebar);
+    logo->setFixedSize(36, 36);
+    logo->setAlignment(Qt::AlignCenter);
+    logo->setStyleSheet(QStringLiteral(
+        "background: #2d6bc4; color: #ffffff; border-radius: 8px; font-weight: 700; font-size: 15px;"));
+    auto* brandText = new QVBoxLayout;
+    brandText->setSpacing(0);
+    auto* name = new QLabel(QStringLiteral("NexaLink"), sidebar);
+    name->setObjectName(QStringLiteral("brandName"));
+    auto* sub = new QLabel(QStringLiteral("通信服务器管理控制台"), sidebar);
+    sub->setObjectName(QStringLiteral("brandSub"));
+    brandText->addWidget(name);
+    brandText->addWidget(sub);
+    brandLayout->addWidget(logo);
+    brandLayout->addLayout(brandText);
+    brandLayout->addStretch();
+    layout->addLayout(brandLayout);
+
+    // 导航列表（6 项；图标 + 文本，currentRowChanged 驱动换页——QSS 选中态高亮）
+    m_navList = new QListWidget(sidebar);
+    m_navList->setObjectName(QStringLiteral("navList"));
+    m_navList->setAccessibleName(QStringLiteral("导航"));
+    for (const PageInfo& info : kPages) {
+        auto* item = new QListWidgetItem(QIcon(QString::fromUtf8(info.icon)),
+                                         QString::fromUtf8(info.navText), m_navList);
+        item->setSizeHint(QSize(0, 40));  // 固定行高（图标 + 文本垂直居中）
+    }
+    layout->addWidget(m_navList, 1);
+
+    // 底部信息：产品名 + 引擎版本（kEngineVersion 单一来源；原型 sidebar-bottom 语义）
+    auto* footer = new QLabel(QStringLiteral("NexaLink Server v%1")
+                                  .arg(QString::fromUtf8(nexalink::kEngineVersion)), sidebar);
+    footer->setObjectName(QStringLiteral("sidebarFooter"));
+    footer->setContentsMargins(16, 0, 16, 0);
+    layout->addWidget(footer);
+
+    // 导航 → 主窗口: 切换页面 + 顶栏标题/面包屑同步
+    connect(m_navList, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
+    return sidebar;
+}
+
+// 顶栏：左（页面标题 + 面包屑），右（状态 pill + 启动/停止按钮）——
+// 原型 topbar 结构：title（h2 + crumb）+ top-actions（pill + 按钮）
+void MainWindow::setupTopBar() {
+    m_topBar = new QWidget(this);
+    m_topBar->setObjectName(QStringLiteral("topbar"));
+    m_topBar->setFixedHeight(64);
+    auto* layout = new QHBoxLayout(m_topBar);
+    layout->setContentsMargins(20, 0, 20, 0);
+    layout->setSpacing(16);
+
+    // 左：页面标题 + 面包屑（标题随导航切换；面包屑「本机 / 通信服务器 / 页面名」与原型一致）
+    auto* titleLayout = new QVBoxLayout;
+    titleLayout->setSpacing(2);
+    m_pageTitle = new QLabel(m_topBar);
+    m_pageTitle->setObjectName(QStringLiteral("pageTitle"));
+    m_pageTitle->setAccessibleName(QStringLiteral("页面标题"));
+    m_crumbText = new QLabel(m_topBar);
+    m_crumbText->setObjectName(QStringLiteral("crumbText"));
+    titleLayout->addWidget(m_pageTitle);
+    titleLayout->addWidget(m_crumbText);
+    layout->addLayout(titleLayout);
+    layout->addStretch();
+
+    // 右：状态 pill（圆点 + 文本；QSS 胶囊圆角，运行绿/停止红由 setStatusIndicator 驱动）
+    m_statusPill = new QFrame(m_topBar);
+    m_statusPill->setObjectName(QStringLiteral("statusPill"));
+    m_statusPill->setAccessibleName(QStringLiteral("服务器状态"));
+    auto* pillLayout = new QHBoxLayout(m_statusPill);
+    pillLayout->setContentsMargins(12, 4, 12, 4);
+    pillLayout->setSpacing(6);
+    m_statusDot = new QLabel(m_statusPill);
     m_statusDot->setFixedSize(10, 10);
-    m_statusDot->setStyleSheet(QStringLiteral(
-        "border-radius: 5px; background: #ff6577;"));
-    m_statusText = new QLabel(QStringLiteral("已停止"), this);
-    toolbar->addWidget(m_statusDot);
-    toolbar->addWidget(m_statusText);
-    toolbar->addSeparator();
+    m_statusText = new QLabel(QStringLiteral("已停止"), m_statusPill);
+    m_statusText->setObjectName(QStringLiteral("statusPillText"));
+    pillLayout->addWidget(m_statusDot);
+    pillLayout->addWidget(m_statusText);
+    layout->addWidget(m_statusPill);
 
-    // 启动动作（QRC 图标：play.svg；运行中禁用——状态互斥由 setStatusIndicator 维护）
-    m_startAction = new QAction(QIcon(QStringLiteral(":/icons/play.svg")),
-                                QStringLiteral("启动服务器"), this);
-    // 工具栏动作 → 主窗口：点击「启动服务器」触发完整启动流程（成功走 serverStarted 信号反馈）
-    connect(m_startAction, &QAction::triggered, this, &MainWindow::onStartClicked);
-    toolbar->addAction(m_startAction);
+    // 启动按钮（QRC 图标：play.svg；运行中禁用——状态互斥由 setStatusIndicator 维护）
+    m_startButton = new QPushButton(QIcon(QStringLiteral(":/icons/play.svg")),
+                                    QStringLiteral("启动服务器"), m_topBar);
+    // 按钮 → 主窗口：点击「启动服务器」触发完整启动流程（成功走 serverStarted 信号反馈）
+    connect(m_startButton, &QPushButton::clicked, this, &MainWindow::onStartClicked);
+    layout->addWidget(m_startButton);
 
-    // 停止动作（QRC 图标：stop.svg；停止时禁用）
-    m_stopAction = new QAction(QIcon(QStringLiteral(":/icons/stop.svg")),
-                               QStringLiteral("停止服务器"), this);
-    // 工具栏动作 → 主窗口：点击「停止服务器」触发停止流程（完成走 serverStopped 信号反馈）
-    connect(m_stopAction, &QAction::triggered, this, &MainWindow::onStopClicked);
-    toolbar->addAction(m_stopAction);
+    // 停止按钮（QRC 图标：stop.svg；停止时禁用）
+    m_stopButton = new QPushButton(QIcon(QStringLiteral(":/icons/stop.svg")),
+                                   QStringLiteral("停止服务器"), m_topBar);
+    // 按钮 → 主窗口：点击「停止服务器」触发停止流程（完成走 serverStopped 信号反馈）
+    connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::onStopClicked);
+    layout->addWidget(m_stopButton);
+}
+
+// 页面堆栈：六页与导航同序（总览/客户端管理/消息监控占位/消息路由占位/系统日志/服务器配置占位）。
+// 占位页（消息监控/消息路由/服务器配置）只呈现导航就位，随 21/23/25 替换为正式页面
+void MainWindow::setupPages() {
+    m_pages = new QStackedWidget(this);
+    m_overview = new OverviewPage(m_configDir, m_pages);
+    m_pages->addWidget(m_overview);
+    m_clients = new ClientsPage(m_bridge, m_pages);
+    m_pages->addWidget(m_clients);
+    m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/messages.svg"),
+                                           QStringLiteral("消息监控"),
+                                           QString::fromUtf8(kPlaceholderMessages), m_pages));
+    m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/routes.svg"),
+                                           QStringLiteral("消息路由"),
+                                           QString::fromUtf8(kPlaceholderRoutes), m_pages));
+    m_logs = new LogsPage(m_pages);
+    m_pages->addWidget(m_logs);
+    m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/settings.svg"),
+                                           QStringLiteral("服务器配置"),
+                                           QString::fromUtf8(kPlaceholderSettings), m_pages));
+}
+
+// 导航切换：QStackedWidget 换页 + 顶栏标题/面包屑同步（kPages 与页面堆栈同序，
+// 导航 index 即页面 index——两者由 setupPages 顺序保证一致）
+void MainWindow::onNavChanged(int index) {
+    if (index < 0 || index >= static_cast<int>(std::size(kPages))) {
+        return;  // 防御：导航初始为空/越界（理论不可达，currentRowChanged 恒为有效行）
+    }
+    m_pages->setCurrentIndex(index);
+    m_pageTitle->setText(QString::fromUtf8(kPages[index].title));
+    m_crumbText->setText(QStringLiteral("本机 / 通信服务器 / %1")
+                             .arg(QString::fromUtf8(kPages[index].crumb)));
 }
 
 void MainWindow::onStartClicked() {
@@ -216,15 +367,10 @@ void MainWindow::handleStartFailure() {
 
 // 状态指示切换：圆点颜色（QSS 背景色，运行绿/停止红）+ 文本 + 启动/停止按钮互斥
 void MainWindow::setStatusIndicator(bool running) {
-    if (running) {
-        m_statusDot->setStyleSheet(QStringLiteral(
-            "border-radius: 5px; background: #41d17d;"));
-        m_statusText->setText(QStringLiteral("运行中"));
-    } else {
-        m_statusDot->setStyleSheet(QStringLiteral(
-            "border-radius: 5px; background: #ff6577;"));
-        m_statusText->setText(QStringLiteral("已停止"));
-    }
-    m_startAction->setEnabled(!running);
-    m_stopAction->setEnabled(running);
+    m_statusDot->setStyleSheet(QStringLiteral("border-radius: 5px; background: %1;")
+                                   .arg(running ? QStringLiteral("#41d17d")
+                                                : QStringLiteral("#ff6577")));
+    m_statusText->setText(running ? QStringLiteral("运行中") : QStringLiteral("已停止"));
+    m_startButton->setEnabled(!running);
+    m_stopButton->setEnabled(running);
 }

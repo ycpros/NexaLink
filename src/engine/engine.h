@@ -19,6 +19,13 @@ namespace nexalink {
 // 骨架阶段初始版本，后续切片完成核心功能后按里程碑递增。
 extern const char* const kEngineVersion;
 
+// 客户端类型未知哨兵（会话事件/快照行 clientType 缺省值）：
+// 未注册会话无注册载荷类型可言，事件与快照行暴露「未知」（spec：未注册为未知）。
+// 与注册载荷枚举（protocol/ControlMessages.h ClientType）对应：0–3 为已知类型；
+// 其他值（未知枚举值原样保留——ControlMessages.h 容忍未知类型哲学；本哨兵）语义归
+// 展示层归一（GUI 类型列一律显示「—」）
+constexpr uint8_t kClientTypeUnknown = 0xFF;
+
 // 会话事件类型（spec：会话事件即推——连接/断开/心跳超时三种；注册成功不产生独立事件，
 // 由 Connected 后的注册应答体现。注：注册成功曾作为独立事件实现，code review 规格轴
 // 判定为范围膨胀后移除，见 ticket 12 Comments）
@@ -32,6 +39,7 @@ enum class SessionEventType {
 struct SessionEvent {
     SessionEventType type = SessionEventType::Connected;
     std::string clientId;   // 已注册会话的客户端 ID（未注册/被拒连接为空串）
+    uint8_t clientType = kClientTypeUnknown;  // 客户端类型（注册载荷 1B 枚举；未注册为未知，ticket 20）
     std::string peerIp;     // 对端 IP（文本形式，IPv4/IPv6 随 ZLToolKit SockInfo）
     uint16_t peerPort = 0;  // 对端端口
     std::string protocol;   // 会话协议（"TCP"/"UDP"，会话类型；ticket 18 客户端管理页协议列数据源）
@@ -46,6 +54,7 @@ struct SessionEvent {
 // 差值派生「连接时长/最后心跳/心跳状态」——引擎只给原始时间戳，状态语义归展示层（ticket 17 挂账关闭）
 struct SessionStatsRow {
     std::string clientId;      // 客户端 ID（未注册会话为空串）
+    uint8_t clientType = kClientTypeUnknown;  // 客户端类型（注册载荷 1B 枚举；未注册为未知，ticket 20）
     std::string peerIp;        // 对端 IP（文本形式）
     uint16_t peerPort = 0;     // 对端端口
     std::string protocol;      // 会话协议（"TCP"/"UDP"，会话类型；ticket 18 协议列）

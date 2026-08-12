@@ -28,6 +28,33 @@ const char kGroupBoxStyle[] =
 const char kStatCardStyle[] =
     "QFrame#statCard { background: #1b222c; border: 1px solid #2d3642; border-radius: 8px; }";
 
+// 侧边栏与导航样式（ticket 20 导航骨架；信息架构与原型一致——品牌区 + 6 项导航 + 底部信息）。
+// 导航列表选中态 = 蓝色高亮条（原型 nav-item.active 语义）；未选中项为暗灰文本，悬停提亮。
+// 品牌区与底部信息用对象名选择器（QWidget#sidebar 下 QLabel 级联），避免全局误伤
+const char kSidebarStyle[] =
+    "QWidget#sidebar { background: #0f141b; }"
+    "QListWidget#navList { background: transparent; border: none; outline: none;"
+    "                      font-size: 14px; }"
+    "QListWidget#navList::item { padding: 9px 14px; margin: 2px 8px; border-radius: 6px;"
+    "                            color: #9aa7b4; }"
+    "QListWidget#navList::item:hover { background: #1b222c; color: #d8dfe8; }"
+    "QListWidget#navList::item:selected { background: #2d6bc4; color: #ffffff; }"
+    "QLabel#brandName { font-size: 16px; font-weight: 700; color: #d8dfe8; }"
+    "QLabel#brandSub { font-size: 11px; color: #7c8896; }"
+    "QLabel#sidebarFooter { font-size: 11px; color: #5a6472; }";
+
+// 顶栏样式（页面标题 + 面包屑 + 状态 pill + 启停按钮的容器分隔线；与侧边栏同一层级）
+const char kTopBarStyle[] =
+    "QWidget#topbar { background: #141a22; border-bottom: 1px solid #2d3642; }"
+    "QLabel#pageTitle { font-size: 18px; font-weight: 600; color: #d8dfe8; }"
+    "QLabel#crumbText { font-size: 12px; color: #7c8896; }"
+    "QFrame#statusPill { background: #1b222c; border: 1px solid #2d3642; border-radius: 999px; }"
+    "QLabel#statusPillText { font-size: 12px; color: #d8dfe8; }";
+
+// 注：状态圆点颜色由 MainWindow 运行时对 m_statusDot 直接 setStyleSheet 设置
+//（运行绿 #41d17d / 停止红 #ff6577，QSS 圆角半径随 background 一并覆盖），
+// 不在全局样式表重复（控件级样式优先于应用级，避免双重来源）
+
 }  // namespace
 
 void applyDarkTheme(QApplication& app) {
@@ -66,6 +93,7 @@ void applyDarkTheme(QApplication& app) {
 
     app.setPalette(palette);
 
-    // 步骤 3：点缀 QSS（分组框圆角 + 统计卡暗底；全局生效，全页面一致）
-    app.setStyleSheet(QString::fromLatin1(kGroupBoxStyle) + QString::fromLatin1(kStatCardStyle));
+    // 步骤 3：点缀 QSS（分组框圆角 + 统计卡暗底 + 侧边栏/顶栏层级；全局生效，全页面一致）
+    app.setStyleSheet(QString::fromLatin1(kGroupBoxStyle) + QString::fromLatin1(kStatCardStyle) +
+                      QString::fromLatin1(kSidebarStyle) + QString::fromLatin1(kTopBarStyle));
 }

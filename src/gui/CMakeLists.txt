@@ -9,11 +9,14 @@ set(CMAKE_AUTORCC ON)
 # WIN32：GUI 子系统（无控制台窗口）
 # ticket 17 新增文件（EngineBridge 桥接 / OverviewPage 总览页 / StatCard / TrafficChart 自绘流量图 /
 # ClientsTableModel / Theme 暗色主题 / resources.qrc 图标——AUTORCC 编译资源）；
-# ticket 18 新增（ClientsPage 客户端管理页 / ClientsPageModel 表格模型与过滤代理 / LogsPage 系统日志页）
+# ticket 18 新增（ClientsPage 客户端管理页 / ClientsPageModel 表格模型与过滤代理 / LogsPage 系统日志页）；
+# ticket 20 新增（PlaceholderPage 占位页——消息监控/消息路由/服务器配置三页占位）
 add_executable(nexalink_gui WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h
+    PlaceholderPage.cpp
+    PlaceholderPage.h
     EngineBridge.cpp
     EngineBridge.h
     OverviewPage.cpp

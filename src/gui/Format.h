@@ -13,7 +13,7 @@
 #include <QLocale>  // QLocale（千分位分组符号）
 #include <QString>
 
-#include <cstdint>
+#include <cstdint>  // uint8_t（客户端类型展示入参）
 
 namespace nexalink_gui {
 
@@ -68,6 +68,25 @@ inline QString formatMessagesPerSec(uint64_t perSec) {
 // 解析失败率（百分比，2 位小数，如 "0.03%"；失败数/总帧数口径，GUI 侧由快照序列计算）
 inline QString formatRatePercent(double rate) {
     return QString::number(rate * 100.0, 'f', 2) + QStringLiteral("%");
+}
+
+// 客户端类型展示名（注册载荷枚举 → 中文名：0=仿真节点/1=显示终端/2=传感器/3=通用；
+// 未知枚举值与未注册（kClientTypeUnknown 哨兵）显示「—」——
+// 引擎只给原始枚举字节，中文名映射归展示层（spec：类型列注册客户端显示中文类型名，
+// 未注册显示「—」；数值与 protocol/ControlMessages.h ClientType 枚举一致）
+inline QString formatClientType(uint8_t clientType) {
+    switch (clientType) {
+    case 0:
+        return QStringLiteral("仿真节点");
+    case 1:
+        return QStringLiteral("显示终端");
+    case 2:
+        return QStringLiteral("传感器");
+    case 3:
+        return QStringLiteral("通用");
+    default:
+        return QStringLiteral("—");
+    }
 }
 
 }  // namespace nexalink_gui

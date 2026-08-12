@@ -32,6 +32,7 @@ enum class SessionStatus {
 // 客户端管理页行（快照行 + 事件占位行的合并视图；键 = 对端 (IP, 端口)，会话生命周期唯一）
 struct ClientsPageRow {
     QString clientId;         // 客户端 ID（已注册；未注册/注册前为空串，展示「未注册」）
+    quint8 clientType = 0xFF;  // 客户端类型（注册载荷枚举；0xFF = 未知/未注册——引擎未知哨兵同值）
     QString ip;               // 对端 IP（文本形式）
     quint16 port = 0;         // 对端端口
     QString protocol;         // 会话协议（"TCP"/"UDP"；快照/事件字段）
@@ -42,8 +43,9 @@ struct ClientsPageRow {
     quint64 txBytes = 0;      // 发送字节累计
 };
 
-// 客户端管理页模型：列 = 客户端 ID / IP / 协议 / 分组 / 状态 / 连接时长 / 最后心跳 / RX 累计 / TX 累计
-//（spec 用户故事 6 列集；状态/时长/心跳为派生列——由快照 timestampMs 与配置阈值计算，引擎只给原始值）。
+// 客户端管理页模型：列 = 客户端 ID / IP / 协议 / 类型 / 分组 / 状态 / 连接时长 / 最后心跳 /
+// RX 累计 / TX 累计（spec 用户故事 6 列集 + ticket 20 类型列——注册载荷枚举中文名，未注册「—」；
+// 状态/时长/心跳为派生列——由快照 timestampMs 与配置阈值计算，引擎只给原始值）。
 // 同步语义（均在 GUI 线程串行调用）：
 // - 快照到达（1s，节流）：以快照 sessionStats 为权威全量同步——新增行插入、已有行按 (IP,端口)
 //   更新（dataChanged 批量通知）、快照中消失的行移除（断开即弃）；
@@ -59,6 +61,7 @@ public:
         ColClientId = 0,  // 客户端 ID（未注册显示「未注册」）
         ColIp,            // 对端 IP 地址（含端口，如 "192.168.1.101:52144"）
         ColProtocol,      // 会话协议（TCP/UDP）
+        ColType,          // 客户端类型（注册载荷枚举中文名；未注册显示「—」）
         ColGroup,         // 注册分组（未注册显示「—」）
         ColStatus,        // 状态（在线/心跳延迟/心跳异常，派生）
         ColConnectedAt,   // 连接时长（派生：快照时刻 − 会话建立时刻）

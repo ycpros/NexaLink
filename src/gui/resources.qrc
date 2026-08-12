@@ -7,5 +7,8 @@
         <file alias="server.svg">icons/server.svg</file>
         <file alias="clients.svg">icons/clients.svg</file>
         <file alias="logs.svg">icons/logs.svg</file>
+        <file alias="messages.svg">icons/messages.svg</file>
+        <file alias="routes.svg">icons/routes.svg</file>
+        <file alias="settings.svg">icons/settings.svg</file>
     </qresource>
 </RCC>
