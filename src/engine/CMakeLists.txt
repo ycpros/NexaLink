@@ -13,6 +13,14 @@ add_library(nexalink_engine STATIC
     protocol/FrameCodec.h
     protocol/FrameAssembler.cpp
     protocol/FrameAssembler.h
+    protocol/ProtocolException.cpp
+    protocol/ProtocolException.h
+    protocol/MessageRegistry.cpp
+    protocol/MessageRegistry.h
+    protocol/ControlMessages.cpp
+    protocol/ControlMessages.h
+    session/SessionRegistry.cpp
+    session/SessionRegistry.h
 )
 
 # 公共头路径：下游 include <engine.h> / <protocol/...> 等

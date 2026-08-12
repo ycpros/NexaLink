@@ -92,6 +92,25 @@ inline void writeBigEndianU32(uint8_t* p, uint32_t v) {
     p[3] = static_cast<uint8_t>(v);
 }
 
+// 大端读 u64（8B 时间戳字段用：心跳/心跳应答/注册应答载荷，spec：时间戳 8B；先转 uint64_t 再移位避免溢出）
+inline uint64_t readBigEndianU64(const uint8_t* p) {
+    return (static_cast<uint64_t>(p[0]) << 56) | (static_cast<uint64_t>(p[1]) << 48) |
+           (static_cast<uint64_t>(p[2]) << 40) | (static_cast<uint64_t>(p[3]) << 32) |
+           (static_cast<uint64_t>(p[4]) << 24) | (static_cast<uint64_t>(p[5]) << 16) |
+           (static_cast<uint64_t>(p[6]) << 8) | static_cast<uint64_t>(p[7]);
+}
+// 大端写 u64（最高字节在前）
+inline void writeBigEndianU64(uint8_t* p, uint64_t v) {
+    p[0] = static_cast<uint8_t>(v >> 56);
+    p[1] = static_cast<uint8_t>(v >> 48);
+    p[2] = static_cast<uint8_t>(v >> 40);
+    p[3] = static_cast<uint8_t>(v >> 32);
+    p[4] = static_cast<uint8_t>(v >> 24);
+    p[5] = static_cast<uint8_t>(v >> 16);
+    p[6] = static_cast<uint8_t>(v >> 8);
+    p[7] = static_cast<uint8_t>(v);
+}
+
 // CRC32（IEEE 802.3 / zlib 兼容：反射多项式 0xEDB88320，初值与终值 0xFFFFFFFF）。
 // 校验标准向量：crc32("123456789") == 0xCBF43926。
 // 线程安全：查找表为线程安全的一次性初始化，可多 poller 线程并发调用。
