@@ -137,6 +137,11 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
             this, [this](const QString& message) {
                 statusBar()->showMessage(message, 5000);
             });
+    // MonitorPage → MainWindow: 导出结果状态栏反馈（条数 + 路径；与客户端页同模式）
+    connect(m_monitor, &MonitorPage::statusMessage,
+            this, [this](const QString& message) {
+                statusBar()->showMessage(message, 5000);
+            });
 
     // 步骤 4：引擎桥 → 主窗口（状态指示 + 按钮互斥 + 状态栏反馈）
     // EngineBridge → MainWindow: 启动成功，切换「运行中」指示
@@ -276,7 +281,7 @@ void MainWindow::setupPages() {
     m_pages->addWidget(m_overview);
     m_clients = new ClientsPage(m_bridge, m_pages);
     m_pages->addWidget(m_clients);
-    m_monitor = new MonitorPage(m_pages);
+    m_monitor = new MonitorPage(m_bridge, m_pages);
     m_pages->addWidget(m_monitor);
     m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/routes.svg"),
                                            QStringLiteral("消息路由"),

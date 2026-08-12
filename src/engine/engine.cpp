@@ -23,6 +23,7 @@
 #include "config/ConfigPaths.h"       // configFilePath（配置路径平台无关拼接）
 #include "config/ServerConfig.h"      // server.json 加载与校验
 #include "log/GuiLogChannel.h"        // GUI 日志通道（缓冲/限频/批量分发，ticket 18 日志页数据管道）
+#include "record/PayloadRecorder.h"   // PayloadRecorder（报文记录导出——exportSnapshot 完整定义）
 #include "router/RuleMatcher.h"       // routes.json 加载与校验（组列表 + defaultAction + rules）
 #include "session/ServerSession.h"    // ServerTcpSession / ServerUdpSession / SessionContext
 #include "stats/Stats.h"              // StatsAggregator（统计聚合：快照 1s 构建与三轨推送①②③）
@@ -323,6 +324,28 @@ void Engine::clearLogLineCallbacks() {
     if (s_logSink) {
         s_logSink->clearCallbacks();
     }
+}
+
+// 报文记录开关状态：引擎未启动（无上下文）返回 false——缓冲随上下文释放，记录不存在
+//（GUI 导出提示数据源；线程安全同 kickClient：ctx 读不持锁，start/stop 单线程调用方保护）
+bool Engine::isRecordingEnabled() const {
+    const auto ctx = m_impl->ctx;
+    return ctx != nullptr && ctx->recorder->enabled();
+}
+
+// 报文记录导出：未启动/无订阅 → 空快照回调；否则锁内拷贝过滤快照后在调用线程同步回调
+//（回调式返回，spec：按过滤条件取环形缓冲快照——GUI 格式化写文件；回调不持引擎锁——
+// 快照为独立拷贝，锁在 exportSnapshot 返回前已释放）
+void Engine::exportRecordings(const RecordFilter& filter, RecordExportCallback cb) {
+    if (!cb) {
+        return;  // 无回调无动作（调用方约定）
+    }
+    const auto ctx = m_impl->ctx;
+    if (!ctx) {
+        cb(std::vector<RecordedMessage>{});  // 未启动：无缓冲（停止后记录随上下文释放，生命周期 = 运行期）
+        return;
+    }
+    cb(ctx->recorder->exportSnapshot(filter));
 }
 
 // 按客户端 ID 断开会话：注册表定位句柄 → 会话表定位对象 → 事件循环投递到会话 poller 执行

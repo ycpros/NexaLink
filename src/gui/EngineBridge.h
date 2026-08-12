@@ -48,6 +48,16 @@ public:
     // 按客户端 ID 断开会话（GUI「断开所选」；引擎侧跨线程安全，内部经事件循环投递会话 poller 执行）
     void kickClient(const QString& clientId);
 
+    // 报文记录导出（GUI 线程调用；过滤条件（会话/消息 ID/方向）取环形缓冲快照，
+    // 回调式返回——引擎在调用线程同步回调（快照为锁内拷贝），GUI 侧格式化写文件；
+    // 记录未开启 / 引擎未启动 / 无匹配 → 回调空快照，页面按引擎开关查询区分提示）
+    void exportRecordings(const nexalink::RecordFilter& filter,
+                          nexalink::Engine::RecordExportCallback cb);
+
+    // 报文记录开关当前状态（引擎侧查询——导出提示「报文记录未开启」数据源；
+    // 未启动返回 false：缓冲恒空，提示未开启比「无匹配」更诚实）
+    bool isRecordingEnabled() const;
+
     // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录；页面启动成功读 server.json 的路径来源）
     QString configDir() const { return m_configDir; }
 

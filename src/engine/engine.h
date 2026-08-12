@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,32 @@ struct MessageLineEvent {
     std::string payloadHex;        // 截断报文 hex（载荷前 64B 大写 + "..." 省略标记；空载荷/SYS 行为空串）
 };
 
+// 报文记录条目（导出快照行；spec：记录字段——时间戳/方向/会话 ID/消息名/长度/完整帧 hex）。
+// 记录范围（ticket 22 定案）：RX = 业务消息进入路由（与消息行同范围，含被 defaultAction 丢弃的）
+// 与 TX = 每次投递一条（消息行 TX 预留无生产者，记录层先接线——投递方向完整报文服务导出）；
+// SYS 事件不记录——失败帧字节不可得（TCP 组帧失败字节已消费，不跨路径造假数据），
+// 方向过滤 RX/TX 二态可滤。
+// 消息名不单独存字段：msgId 为规范字段（名称注册表 const 不漂移），导出时由展示层映射
+//（GUI formatMessageName，与消息行同源，单一来源）。
+struct RecordedMessage {
+    MessageDirection direction = MessageDirection::Rx;  // 方向（RX 接收 / TX 发送；无 SYS——见上）
+    uint64_t timestampMs = 0;      // 记录时刻（服务器毫秒时钟 getCurrentMillisecond）
+    std::string clientId;          // 会话 ID（RX = 来源会话 / TX = 目标会话，注册身份；未注册为空）
+    uint16_t msgId = 0;            // 消息 ID（消息名由展示层映射；未知 ID 显示 "0xXXXX" 原始形式）
+    uint32_t payloadLen = 0;       // 载荷原始长度（CSV「长度」列数据源；hex 帧长 = 14+Len+4 可推）
+    std::string fullFrameHex;      // 完整线上帧 hex（帧头+载荷+CRC32 重编码，大写；恒完整不截断——
+                                   // 记录须拷贝 Buffer，重编码产物即独立拷贝，性能代价 ticket 03 明示）
+};
+
+// 报文记录过滤条件（导出 API：会话/消息 ID/方向；空字段 = 不过滤——全部空 = 全量快照）。
+// 匹配语义：会话 ID 精确匹配（RX 来源/TX 目标注册身份）；消息 ID 精确匹配（十六进制值）；
+// 方向精确匹配（RX/TX；SYS 恒无记录，过滤 SYS 返回空——诚实空）
+struct RecordFilter {
+    std::string clientId;                       // 会话 ID 精确匹配（空 = 不过滤）
+    std::optional<uint16_t> msgId;              // 消息 ID 精确匹配（空 = 不过滤）
+    std::optional<MessageDirection> direction;  // 方向精确匹配（空 = 不过滤）
+};
+
 // 日志级别（与 ZLToolKit LogLevel 数值一一对应；引擎公共头不泄漏 ZLToolKit 类型——
 // GUI 目标仅依赖公共 API，ticket 18 系统日志页级别过滤数据源）
 enum class LogLevel {
@@ -170,6 +197,7 @@ public:
     using StatsSnapshotCallback = std::function<void(const StatsSnapshot&)>;  // 统计快照（1s 一次）
     using MessageLineCallback = std::function<void(const MessageLineEvent&)>;  // 消息行（限速放行后触发）
     using LogLineCallback = std::function<void(const std::vector<LogLineEvent>&)>;  // 日志行（100ms 聚合批量）
+    using RecordExportCallback = std::function<void(const std::vector<RecordedMessage>&)>;  // 报文记录快照（导出 API 回调式返回）
 
     // 构造引擎（PIMPL：网络资源延迟到 start 创建；事件分发器随构造建立，订阅可先于启动登记）
     Engine();
@@ -225,6 +253,19 @@ public:
     // 经事件循环投递到会话 poller 线程执行，spec：发送纪律——引擎对外命令一律经 EventPoller::async 投递）。
     // 会话不存在或已断开时静默忽略（无错误返回）。
     void kickClient(const std::string& clientId);
+
+    // 报文记录导出（spec：按过滤条件（会话/消息 ID/方向）取环形缓冲快照，回调式返回——
+    // 快照为锁内拷贝，回调在调用线程同步执行（GUI 格式化写文件，不阻塞引擎线程）。
+    // 记录未开启 / 引擎未启动 / 无匹配 → 回调空快照（GUI 侧区分提示：未开启时提示「报文记录未开启」）。
+    // 环形缓冲容量定案（ticket 03）：每会话 500 + 全局 10000，满则滚动丢弃最旧。
+    // 线程安全：任意线程调用；与 stop 的竞态同 kickClient（start/stop 单线程调用方保护，
+    // 停止后缓冲随上下文释放——记录生命周期 = 运行期，与统计断开即弃同哲学）
+    void exportRecordings(const RecordFilter& filter, RecordExportCallback cb);
+
+    // 报文记录开关当前状态（导出提示「报文记录未开启」的引擎侧数据源——GUI 经此查询
+    // 而非重读磁盘 server.json，避免运行期配置改动与引擎实际状态分叉；未启动返回 false——
+    // 引擎未运行时缓冲恒空，提示未开启比「无匹配」更诚实）
+    bool isRecordingEnabled() const;
 
     // 最近一次 start 的失败详情（start 返回 false 后读取；成功后重置为 None）
     const StartError& lastStartError() const;

@@ -37,6 +37,7 @@ namespace nexalink {
 
 class Router;             // 前置声明：SessionContext 持有执行器成员，完整定义在 ServerSession.cpp 使用
 class StatsAggregator;    // 前置声明：SessionContext 持有聚合器成员（ticket 14 统计层；定义在 stats/Stats.h）
+class PayloadRecorder;    // 前置声明：SessionContext 持有报文记录器（ticket 22；定义在 record/PayloadRecorder.h）
 class ServerSessionBase;  // 前置声明：会话表（弱引用成员）与定位/快照函数签名使用
 
 // 会话共享上下文：引擎级状态，会话与引擎实现共同持有（shared_ptr；Engine::start 创建，stop 释放）。
@@ -55,6 +56,8 @@ struct SessionContext {
     std::unique_ptr<Router> router;                       // 路由执行器（构造创建；投递定位会话）
     std::shared_ptr<class EventDispatcher> dispatcher;    // 会话事件分发（Engine 订阅/会话触发，跨线程）
     std::shared_ptr<StatsAggregator> stats;               // 统计聚合器（Engine::start 注入；会话上报 + 快照数据源）
+    std::shared_ptr<PayloadRecorder> recorder;            // 报文记录器（构造创建；开关取配置，导出 API 数据源，
+                                                          // ticket 22——会话层记录接入 + Engine::exportRecordings 消费）
 
     // 当前连接数（TCP 连接 + UDP peer 会话；ObjectStatistic 对象计数，原子跨线程读——
     // 快照构建线程取数；含未注册会话，与监听端口上的活跃连接一致）

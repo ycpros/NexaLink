@@ -70,6 +70,18 @@ void EngineBridge::kickClient(const QString& clientId) {
     m_engine.kickClient(clientId.toStdString());
 }
 
+// 报文记录导出（GUI 线程调用；引擎在调用线程同步回调——快照为锁内拷贝，可直接触碰 Qt 组件。
+// 回调式返回：GUI 侧传 lambda 捕获页面上下文格式化写文件）
+void EngineBridge::exportRecordings(const nexalink::RecordFilter& filter,
+                                    nexalink::Engine::RecordExportCallback cb) {
+    m_engine.exportRecordings(filter, std::move(cb));
+}
+
+// 报文记录开关查询（引擎侧单一数据源；未启动返回 false——缓冲恒空）
+bool EngineBridge::isRecordingEnabled() const {
+    return m_engine.isRecordingEnabled();
+}
+
 bool EngineBridge::isRunning() const {
     return m_running;
 }

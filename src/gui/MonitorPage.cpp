@@ -1,7 +1,7 @@
 /**
  * @file MonitorPage.cpp
  * @brief 消息监控页实现：hex 流式终端 + 过滤（消息 ID/客户端 ID 子串 + 方向下拉）+ 暂停滚动/
- * 清空/「已丢弃 N 条」提示。
+ * 清空/导出（CSV + hex 原文文件）/「已丢弃 N 条」提示。
  *
  * @project NexaLink Server
  */
@@ -10,19 +10,29 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>  // QDateTime（CSV 时间列：毫秒时间戳 → 本地时间）
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>  // QPlainTextEdit（rebuildDocument 滚底访问内嵌终端）
 #include <QPushButton>
 #include <QScrollBar>  // QScrollBar（重建滚底）
+#include <QTextStream>  // QTextStream（CSV/hex 文件写；UTF-8 + BOM 显式声明）
 #include <QVBoxLayout>
 
+#include "EngineBridge.h"
 #include "Format.h"
 #include "MessageTerminal.h"
 
-MonitorPage::MonitorPage(QWidget* parent) : QWidget(parent) {
-    // 页面布局：工具行（过滤/暂停/清空/丢弃提示）+ 彩色标签终端（垂直拉伸占余）
+MonitorPage::MonitorPage(EngineBridge* bridge, QWidget* parent)
+    : QWidget(parent), m_bridge(bridge) {
+    // 页面布局：工具行（过滤/暂停/清空/导出/丢弃提示）+ 彩色标签终端（垂直拉伸占余）
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setSpacing(8);
     rootLayout->setContentsMargins(8, 8, 8, 8);
@@ -32,7 +42,7 @@ MonitorPage::MonitorPage(QWidget* parent) : QWidget(parent) {
     rootLayout->addWidget(m_terminal, 1);
 }
 
-// 工具行：消息 ID 过滤 + 客户端 ID 过滤 + 方向下拉 + 暂停滚动 + 清空 + 「已丢弃 N 条」提示
+// 工具行：消息 ID 过滤 + 客户端 ID 过滤 + 方向下拉 + 暂停滚动 + 清空 + 导出 + 「已丢弃 N 条」提示
 void MonitorPage::setupToolBar() {
     auto* toolbar = new QHBoxLayout;
     toolbar->setSpacing(8);
@@ -91,6 +101,14 @@ void MonitorPage::setupToolBar() {
         m_terminal->clear();
     });
 
+    // 导出按钮（ticket 22：单按钮导出，范围 = 页面当前过滤后的缓冲——实时流只到监控，
+    // 完整报文进记录缓冲，导出即诊断出口；流程见 onExportClicked）
+    m_exportButton = new QPushButton(QStringLiteral("导出"), this);
+    m_exportButton->setAccessibleName(QStringLiteral("导出"));
+    toolbar->addWidget(m_exportButton);
+    // 导出按钮 → 页面: 选路径 → 取过滤后缓冲快照 → 勾选 hex → 写 CSV/hex 文件
+    connect(m_exportButton, &QPushButton::clicked, this, &MonitorPage::onExportClicked);
+
     // 「已丢弃 N 条」提示（限速丢弃累计；快照驱动，N=0 隐藏——正常运行不占位）
     m_droppedLabel = new QLabel(this);
     m_droppedLabel->setStyleSheet(QStringLiteral("color: #ff6577; font-size: 11px;"));
@@ -141,10 +159,10 @@ bool MonitorPage::passesFilter(const MonitorLine& line) const {
     if (dirIndex != 0 && static_cast<int>(line.direction) != dirIndex - 1) {
         return false;
     }
-    // 步骤 2：消息 ID 子串（十六进制形式，大小写不敏感）
+    // 步骤 2：消息 ID 子串（十六进制展示形式，大小写不敏感）
     const QString msgIdText = m_msgIdFilter->text().trimmed();
     if (!msgIdText.isEmpty()) {
-        const QString hexText = QStringLiteral("0x%1").arg(line.msgId, 4, 16, QLatin1Char('0'));
+        const QString hexText = nexalink_gui::formatMsgIdHex(line.msgId);
         if (!hexText.contains(msgIdText, Qt::CaseInsensitive)) {
             return false;
         }
@@ -187,4 +205,187 @@ void MonitorPage::trimToLimit() {
 void MonitorPage::appendToTerminal(const MonitorLine& line) {
     m_terminal->appendLine(line.direction, nexalink_gui::formatMessageTime(line.timestampMs),
                            line.body);
+}
+
+// ---- 导出（ticket 22：单按钮导出，范围 = 页面当前过滤后的缓冲）----
+
+// 导出流程（spec 用户故事 35 导出 CSV/hex；ticket 03 导出格式定案：
+// CSV 元数据行（时间/方向/会话/消息名/长度）+ 可选完整报文 hex 原文文件）：
+// 步骤 1：QFileDialog 选 CSV 保存路径（取消即中止）；
+// 步骤 2：经引擎导出 API 取缓冲快照（方向精确匹配交给引擎；消息 ID/客户端 ID 子串页内二次过滤，
+//   子串是展示层语义——引擎 API 精确匹配，界面所见即所得由本页过滤保证）；
+// 步骤 3：空快照分支——记录未开启（server.json 开关）提示「报文记录未开启」（spec：未开启时
+//   导出为空并提示）；开启但无匹配提示「无匹配记录」；
+// 步骤 4：勾选框「含完整报文 hex」（缺省勾选）→ 写 CSV 元数据 + 可选 hex 原文文件；
+// 步骤 5：状态栏反馈（导出条数 + 路径；命令反馈不静默吞错）
+void MonitorPage::onExportClicked() {
+    // 步骤 1：CSV 保存路径（缺省文件名带时间戳——导出文件可辨识；取消 = 中止导出）
+    const QString csvPath = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出报文记录 CSV"), QString(),
+        QStringLiteral("CSV 文件 (*.csv)"));
+    if (csvPath.isEmpty()) {
+        return;  // 用户取消：不提示（对话框取消是正常操作路径）
+    }
+    // 步骤 2：取过滤后缓冲快照（回调同步执行——引擎 API 语义，锁内拷贝后回调调用线程）。
+    // 方向过滤交引擎精确匹配（下拉「全部」= 不过滤；SYS 恒无记录——诚实空）；
+    // 消息 ID/客户端 ID 子串在步骤 2.5 页内过滤
+    nexalink::RecordFilter filter;
+    const int dirIndex = m_directionFilter->currentIndex();
+    if (dirIndex != 0) {
+        filter.direction = static_cast<nexalink::MessageDirection>(dirIndex - 1);
+    }
+    std::vector<nexalink::RecordedMessage> rows;
+    m_bridge->exportRecordings(filter, [&rows](const std::vector<nexalink::RecordedMessage>& snap) {
+        rows = snap;
+    });
+    // 步骤 2.5：页内二次过滤（消息 ID/客户端 ID 子串，与 passesFilter 同语义）
+    std::vector<nexalink::RecordedMessage> filtered;
+    filtered.reserve(rows.size());
+    for (const auto& entry : rows) {
+        if (matchesPageFilters(entry)) {
+            filtered.push_back(entry);
+        }
+    }
+    // 步骤 3：空快照分支——未开启记录 vs 无匹配记录（区分提示，spec：未开启时导出为空并提示）
+    if (filtered.empty()) {
+        if (!isRecordingEnabled()) {
+            QMessageBox::information(this, QStringLiteral("导出"),
+                                     QStringLiteral("报文记录未开启"));
+        } else {
+            QMessageBox::information(this, QStringLiteral("导出"),
+                                     QStringLiteral("缓冲中无匹配的记录"));
+        }
+        return;
+    }
+    // 步骤 4：勾选框「含完整报文 hex」（CSV 恒导出；取消对话框 = 中止导出）
+    const std::optional<bool> withHex = requestHexExport();
+    if (!withHex.has_value()) {
+        return;  // 用户取消对话框：不写任何文件
+    }
+    if (!writeExportFiles(csvPath, *withHex, filtered)) {
+        return;  // 写文件失败：writeExportFiles 已弹错误框（不静默吞错）
+    }
+    // 步骤 5：状态栏反馈（导出条数 + CSV 路径；hex 文件路径状态栏附注）
+    emit statusMessage(QStringLiteral("已导出 %1 条报文记录到 %2")
+                           .arg(static_cast<int>(filtered.size()))
+                           .arg(QFileInfo(csvPath).fileName()));
+}
+
+// 记录开关状态：引擎侧查询（单一数据源——避免重读磁盘 server.json 与引擎实际状态分叉；
+// 引擎未启动返回 false：缓冲恒空，提示未开启比「无匹配」更诚实）
+bool MonitorPage::isRecordingEnabled() const {
+    return m_bridge->isRecordingEnabled();
+}
+
+// 页内二次过滤：消息 ID 子串（十六进制展示形式，大小写不敏感——与 passesFilter 步骤 2 同语义）
+// + 客户端 ID 子串（大小写不敏感——与 passesFilter 步骤 3 同语义；记录条目无来源空串场景，
+// RX/TX 均为注册会话身份）；方向已由引擎导出 API 精确匹配，此处不再判定
+bool MonitorPage::matchesPageFilters(const nexalink::RecordedMessage& entry) const {
+    const QString msgIdText = m_msgIdFilter->text().trimmed();
+    if (!msgIdText.isEmpty()) {
+        const QString hexText = nexalink_gui::formatMsgIdHex(entry.msgId);
+        if (!hexText.contains(msgIdText, Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+    const QString clientText = m_clientFilter->text().trimmed();
+    if (!clientText.isEmpty() &&
+        !QString::fromStdString(entry.clientId).contains(clientText, Qt::CaseInsensitive)) {
+        return false;
+    }
+    return true;
+}
+
+// 询问是否附带 hex 原文文件：勾选框「含完整报文 hex」缺省勾选（ticket 22：CSV 元数据行一份 +
+// 勾选框附 hex 原文文件一份）；取消对话框返回 nullopt（中止导出）
+std::optional<bool> MonitorPage::requestHexExport() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("导出"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* hexCheck = new QCheckBox(QStringLiteral("含完整报文 hex"), &dialog);
+    hexCheck->setChecked(true);  // 缺省勾选：完整报文 hex 是诊断主交付物
+    layout->addWidget(hexCheck);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    // 对话框按钮 → 对话框: 确定接受 / 取消拒绝（标准对话框语义）
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) {
+        return std::nullopt;  // 取消：中止导出（对话框取消是正常操作路径，不提示）
+    }
+    return hexCheck->isChecked();
+}
+
+// 写导出文件：CSV 元数据行一份（时间/方向/会话/消息名/长度；UTF-8 BOM——Excel 中文
+// 兼容约定）+ 可选 hex 原文文件一份（同名 _hex.txt，每行一条完整帧 hex，与 CSV 行序一一对应）。
+// 失败（打开/写入错误）返回 false 并弹错误框（命令反馈不静默吞错）
+bool MonitorPage::writeExportFiles(const QString& csvPath, bool withHex,
+                                   const std::vector<nexalink::RecordedMessage>& rows) {
+    // 步骤 1：写 CSV 元数据（表头 + 逐行：本地时间 / 方向 / 会话 / 消息名 / 载荷长度）
+    QFile csvFile(csvPath);
+    if (!csvFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, QStringLiteral("导出"),
+                             QStringLiteral("无法写入 CSV 文件：%1").arg(csvPath));
+        return false;
+    }
+    QTextStream csv(&csvFile);
+    csv.setEncoding(QStringConverter::Utf8);
+    csv << QChar(0xFEFF);  // UTF-8 BOM：Excel 打开中文 CSV 的兼容约定（Windows 默认 ANSI 解码）
+    csv << QStringLiteral("时间,方向,会话,消息名,长度\n");
+    for (const auto& entry : rows) {
+        // 时间列：本地时区完整时间（yyyy-MM-dd HH:mm:ss.zzz——导出文件跨日可辨识，与实时
+        // 终端 HH:mm:ss.zzz 展示分层）；方向列英文 RX/TX（机器可读）；消息名与监控页同源映射
+        const QString timeText = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(entry.timestampMs))
+                                     .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+        const QString directionText = entry.direction == nexalink::MessageDirection::Tx
+                                          ? QStringLiteral("TX")
+                                          : QStringLiteral("RX");
+        csv << csvEscape(timeText) << QLatin1Char(',') << directionText << QLatin1Char(',')
+            << csvEscape(QString::fromStdString(entry.clientId)) << QLatin1Char(',')
+            << csvEscape(nexalink_gui::formatMessageName(entry.msgId)) << QLatin1Char(',')
+            << entry.payloadLen << QLatin1Char('\n');
+    }
+    csv.flush();
+    if (csvFile.error() != QFileDevice::NoError) {
+        QMessageBox::warning(this, QStringLiteral("导出"),
+                             QStringLiteral("写入 CSV 文件失败：%1").arg(csvPath));
+        return false;
+    }
+    csvFile.close();
+    // 步骤 2：写 hex 原文文件（同名 _hex.txt——与 CSV 行序一一对应；纯 ASCII 无需 BOM）
+    if (withHex) {
+        const QFileInfo info(csvPath);
+        const QString hexPath = info.absolutePath() + QLatin1Char('/') + info.completeBaseName() +
+                                QStringLiteral("_hex.txt");
+        QFile hexFile(hexPath);
+        if (!hexFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QMessageBox::warning(this, QStringLiteral("导出"),
+                                 QStringLiteral("无法写入 hex 文件：%1").arg(hexPath));
+            return false;
+        }
+        QTextStream hex(&hexFile);
+        hex.setEncoding(QStringConverter::Utf8);
+        for (const auto& entry : rows) {
+            hex << QString::fromStdString(entry.fullFrameHex) << QLatin1Char('\n');
+        }
+        hex.flush();
+        if (hexFile.error() != QFileDevice::NoError) {
+            QMessageBox::warning(this, QStringLiteral("导出"),
+                                 QStringLiteral("写入 hex 文件失败：%1").arg(hexPath));
+            return false;
+        }
+    }
+    return true;
+}
+
+// CSV 字段转义：字段含逗号/双引号/换行/回车时加引号并双写引号（RFC 4180；
+// 字段值空间受控——时间/方向/会话 ID/消息名/长度均无逗号，防御性处理防未来扩展漂移）
+QString MonitorPage::csvEscape(const QString& value) {
+    if (!value.contains(QLatin1Char(',')) && !value.contains(QLatin1Char('"')) &&
+        !value.contains(QLatin1Char('\n')) && !value.contains(QLatin1Char('\r'))) {
+        return value;
+    }
+    QString escaped = value;
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + escaped + QLatin1Char('"');
 }

@@ -93,16 +93,21 @@ inline QString formatClientType(uint8_t clientType) {
     }
 }
 
+// 消息 ID 十六进制展示形式（"0x1001"，4 位补零小写 hex 前缀 0x；spec：监控显示）。
+// 单一来源：消息名展示与监控页消息 ID 子串过滤共用（ticket 22 提取——原三处复刻）
+inline QString formatMsgIdHex(uint16_t msgId) {
+    return QStringLiteral("0x%1").arg(msgId, 4, 16, QLatin1Char('0'));
+}
+
 // 消息名展示（内置 ID→名称注册表映射；未知 ID 显示 "0xXXXX" 原始形式，spec：监控显示）。
 // 原为 OverviewPage 静态成员，ticket 21 消息监控页共用后上移本头（单一来源）
 inline QString formatMessageName(uint16_t msgId) {
     const auto name = nexalink::lookupMessageName(msgId);
     if (name) {
-        return QStringLiteral("0x%1 %2")
-            .arg(msgId, 4, 16, QLatin1Char('0'))
-            .arg(QString::fromUtf8(name->data(), static_cast<int>(name->size())));
+        return formatMsgIdHex(msgId) + QLatin1Char(' ') +
+               QString::fromUtf8(name->data(), static_cast<int>(name->size()));
     }
-    return QStringLiteral("0x%1").arg(msgId, 4, 16, QLatin1Char('0'));
+    return formatMsgIdHex(msgId);
 }
 
 // 消息行时间展示（事件自带服务器毫秒时钟 → 本地时区 "HH:mm:ss.zzz"；引擎与 GUI 同进程，

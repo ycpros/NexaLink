@@ -22,6 +22,8 @@ add_library(nexalink_engine STATIC
     protocol/Identifier.h
     protocol/ControlMessages.cpp
     protocol/ControlMessages.h
+    record/PayloadRecorder.cpp
+    record/PayloadRecorder.h
     session/SessionRegistry.cpp
     session/SessionRegistry.h
     session/ServerSession.cpp

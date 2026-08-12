@@ -19,6 +19,7 @@
 #include "protocol/ControlMessages.h"  // 5 条控制消息载荷编解码
 #include "protocol/MessageRegistry.h"  // classifyMessage（控制区未定义 ID 判定）
 #include "protocol/ProtocolException.h"  // ProtocolException
+#include "record/PayloadRecorder.h"   // PayloadRecorder（报文记录器；SessionContext 构造创建）
 #include "router/Router.h"            // Router（路由执行器；SessionContext 持有并接线）
 
 // ---- 会话计数（最大连接数检查）----
@@ -79,11 +80,13 @@ static const char* parseFailureDesc(FrameStatus st) {
 // ---- SessionContext ----
 
 // 构造：注册表取组列表拷贝（组列表小、拷贝成本可忽略；Router 保留完整路由配置——
-// groups 供目标组展开判定，spec：组列表在 routes.json，注册与路由共用）
+// groups 供目标组展开判定，spec：组列表在 routes.json，注册与路由共用）；
+// 报文记录器随上下文创建（开关取配置 recordMessagePayload——默认关，record 零成本）
 SessionContext::SessionContext(ServerConfig cfg, RouteConfig routeCfg)
     : config(std::move(cfg)),
       registry(routeCfg.groups),
-      router(std::make_unique<Router>(this, std::move(routeCfg))) {}
+      router(std::make_unique<Router>(this, std::move(routeCfg))),
+      recorder(std::make_shared<PayloadRecorder>(config.recordMessagePayload)) {}
 
 // 显式析构（= default）：unique_ptr<Router> 成员在本编译单元析构——Router.h 已在本文件
 // include（完整类型），头文件无需泄漏 Router 定义（Engine 目标仅依赖公共 API 的编译隔离）
@@ -311,7 +314,14 @@ void ServerSessionBase::handleFrame(const Frame& frame,
     // 步骤 5：已注册会话的业务/用户区消息：路由接线（匹配 → 目标展开 → 投递，ticket 13）。
     // 控制区消息已在上层分流，永不进路由（spec：控制消息由会话层直接处理）；
     // 处理延迟结算：latencyStart（解析完成）→ 路由完成（spec：1s 窗口平均/最大，与心跳 RTT 独立）；
-    // 消息行由 Router 生成（命中规则/目标数/defaultAction 结果，ticket 14 三轨推送③）
+    // 消息行由 Router 生成（命中规则/目标数/defaultAction 结果，ticket 14 三轨推送③）；
+    // 报文记录（ticket 22）：RX 完整帧进环形缓冲——记录范围与消息行一致（业务消息进入路由，
+    // 含被 defaultAction 丢弃的；被拒消息错误码 5/6 与控制消息不记录——诊断焦点业务流）；
+    // 帧头取解码原值（ver/flags/seq 如实记录），hex = 重编码完整线上帧（记录拷贝 Buffer，
+    // 性能代价 ticket 03 明示）；会话身份经注册表查询（来源 = 本会话注册 ID）
+    m_ctx->recorder->record(MessageDirection::Rx, toolkit::getCurrentMillisecond(),
+                            m_ctx->registry.clientIdOf(m_handle).value_or(std::string()),
+                            frame.header, frame.payload.data(), frame.payload.size());
     m_ctx->router->route(frame.header.msgId, frame.header.seq, frame.payload, m_handle);
     const auto latencyUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - latencyStart)
@@ -492,8 +502,18 @@ void ServerSessionBase::sendFrame(uint16_t msgId, uint32_t seq, const std::vecto
 }
 
 // 路由投递：Router 经目标会话 async 投递后在目标 poller 线程调用（发送纪律同 sendFrame——
-// 跨线程 send 不安全，spec：发送一律在 poller 线程执行）；复用编码发送主实现
+// 跨线程 send 不安全，spec：发送一律在 poller 线程执行）；复用编码发送主实现。
+// 报文记录（ticket 22）：TX 完整帧进环形缓冲——消息行 TX 预留无生产者，记录层先接线
+//（投递方向完整报文服务导出；每条投递一记录，会话 ID = 目标会话注册身份）；
+// 帧头按发送侧构造（与 sendFrame 编码一致：ver 协议版本、flags 恒 0——发送侧无 flags 概念）
 void ServerSessionBase::deliverFrame(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload) {
+    FrameHeader header;
+    header.ver = kFrameProtocolVersion;
+    header.msgId = msgId;
+    header.seq = seq;
+    m_ctx->recorder->record(MessageDirection::Tx, toolkit::getCurrentMillisecond(),
+                            m_ctx->registry.clientIdOf(m_handle).value_or(std::string()),
+                            header, payload.data(), payload.size());
     sendFrame(msgId, seq, payload);
 }
 

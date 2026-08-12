@@ -24,6 +24,7 @@
 #include "SessionRegistryTest.h"
 #include "integration/ConfigurationIntegrationTest.h"
 #include "integration/LogEngineApiIntegrationTest.h"
+#include "integration/PayloadRecordingIntegrationTest.h"
 #include "integration/RoutingIntegrationTest.h"
 #include "integration/SessionLayerIntegrationTest.h"
 #include "integration/StatsEngineApiIntegrationTest.h"
@@ -45,6 +46,7 @@ int main(int argc, char* argv[]) {
     SessionLayerIntegrationTest sessionLayerTest;  // 会话层集成测试：真实 TCP/UDP 全流程（ticket 12）
     RoutingIntegrationTest routingTest;     // 路由层集成测试：多客户端按规则路由全场景（ticket 13）
     StatsEngineApiIntegrationTest statsTest;  // 统计与引擎公共 API 集成测试（ticket 14 验收）
+    PayloadRecordingIntegrationTest recordTest;  // 报文记录与导出集成测试（ticket 22 验收）
     ConfigurationIntegrationTest configTest;  // 配置体系集成测试：示例配置开箱即跑（ticket 15 验收）
     TxCliIntegrationTest txCliTest;           // tx_cli 端到端集成测试：工具进程全链路（ticket 16 验收）
     LogEngineApiIntegrationTest logTest;      // 引擎日志通道集成测试：批量回调/级别映射（ticket 18 验收 7）
@@ -60,6 +62,7 @@ int main(int argc, char* argv[]) {
     status |= QTest::qExec(&sessionLayerTest, argc, argv);
     status |= QTest::qExec(&routingTest, argc, argv);
     status |= QTest::qExec(&statsTest, argc, argv);
+    status |= QTest::qExec(&recordTest, argc, argv);
     status |= QTest::qExec(&configTest, argc, argv);
     status |= QTest::qExec(&txCliTest, argc, argv);
     status |= QTest::qExec(&logTest, argc, argv);
