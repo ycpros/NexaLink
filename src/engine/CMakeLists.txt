@@ -32,6 +32,9 @@ add_library(nexalink_engine STATIC
     stats/Stats.h
     config/ServerConfig.cpp
     config/ServerConfig.h
+    config/ClientsConfig.cpp
+    config/ClientsConfig.h
+    config/ConfigPaths.h
     config/JsonFileLoader.h
 )
 

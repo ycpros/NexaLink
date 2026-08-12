@@ -19,6 +19,8 @@
 #include "Util/logger.h"         // 日志宏
 #include "Util/util.h"           // toolkit::exeDir（默认配置目录）
 
+#include "config/ClientsConfig.h"     // clients.json 加载与校验（可选元数据，缺失/空允许）
+#include "config/ConfigPaths.h"       // configFilePath（配置路径平台无关拼接）
 #include "config/ServerConfig.h"      // server.json 加载与校验
 #include "router/RuleMatcher.h"       // routes.json 加载与校验（组列表 + defaultAction + rules）
 #include "session/ServerSession.h"    // ServerTcpSession / ServerUdpSession / SessionContext
@@ -45,13 +47,10 @@ struct Engine::Impl {
     bool running = false;                          // 运行标记（start/stop 单线程调用方保护）
 };
 
-// 配置目录 + 文件名拼接：目录可能不带尾部分隔符（--config-dir 传入约定，spec），
-// 统一补一个（跨平台用 '/'——Windows 路径 API 兼容正斜杠）
-static std::string joinConfigPath(const std::string& dir, const char* fileName) {
-    if (dir.empty() || dir.back() == '/' || dir.back() == '\\') {
-        return dir + fileName;
-    }
-    return dir + "/" + fileName;
+// 拼接配置文件错误（fileName: 三份配置共用；field 为空 = 文件级错误（不存在/JSON 语法非法），
+// 省略 ": " 前缀避免 "server.json: : 原因" 双冒号）
+static std::string formatConfigError(const char* fileName, const ConfigFieldError& err) {
+    return std::string(fileName) + ": " + (err.field.empty() ? "" : err.field + ": ") + err.reason;
 }
 
 // 在网络线程（管理 poller）释放服务器对象并等待完成。
@@ -85,29 +84,37 @@ bool Engine::start(const std::string& configDir) {
         impl.lastError = {StartErrorKind::Init, "服务器已在运行"};
         return false;
     }
-    // 步骤 1：加载并校验 server.json（默认 exe 同目录；configDir 覆盖，spec：--config-dir）
+    // 步骤 1：加载并校验 server.json（默认 exe 同目录；configDir 覆盖，spec：--config-dir；
+    // 路径经 configFilePath 平台无关拼接——跨平台纪律第 1 条，无手写分隔符）
     const std::string dir = configDir.empty() ? toolkit::exeDir() : configDir;
     ServerConfig cfg;
-    if (const auto err = loadServerConfig(joinConfigPath(dir, "server.json"), cfg)) {
-        impl.lastError = {StartErrorKind::Config, "server.json: " + err->field + ": " + err->reason};
+    if (const auto err = loadServerConfig(configFilePath(dir, "server.json"), cfg)) {
+        impl.lastError = {StartErrorKind::Config, formatConfigError("server.json", *err)};
         return false;
     }
     // 步骤 2：加载并校验 routes.json（组列表注册校验数据源 + defaultAction/rules 路由配置；
     // 控制区 ID 出现在规则 / 规则结构非法 → fail-fast，错误含规则位置，ticket 13）
     RouteConfig routeCfg;
-    if (const auto err = loadRoutesConfig(joinConfigPath(dir, "routes.json"), routeCfg)) {
-        impl.lastError = {StartErrorKind::Config, "routes.json: " + err->field + ": " + err->reason};
+    if (const auto err = loadRoutesConfig(configFilePath(dir, "routes.json"), routeCfg)) {
+        impl.lastError = {StartErrorKind::Config, formatConfigError("routes.json", *err)};
         return false;
     }
-    // 步骤 3：工作线程数（ZLToolKit 池单例首次创建前生效——EventPollerPool::setPoolSize 仅设静态值，
+    // 步骤 3：加载并校验 clients.json（可选配置：缺失/空允许，非法 fail-fast——配置错误纪律；
+    // 预置元数据 MVP 无消费者，仅校验承载，消费随 GUI 展示切片）
+    ClientsConfig clientsCfg;
+    if (const auto err = loadClientsConfig(configFilePath(dir, "clients.json"), clientsCfg)) {
+        impl.lastError = {StartErrorKind::Config, formatConfigError("clients.json", *err)};
+        return false;
+    }
+    // 步骤 4：工作线程数（ZLToolKit 池单例首次创建前生效——EventPollerPool::setPoolSize 仅设静态值，
     // 池已创建时静默不生效；多 Engine 实例/重启场景按已建池运行，框架限制）
     toolkit::EventPollerPool::setPoolSize(cfg.workerThreads);
-    // 步骤 4：创建会话共享上下文（配置 + 路由配置；dispatcher/stats 跨生命周期共享，
+    // 步骤 5：创建会话共享上下文（配置 + 路由配置；dispatcher/stats 跨生命周期共享，
     // 先于监听启动注入——首个会话建立前聚合器入口已可用）
     auto ctx = std::make_shared<SessionContext>(cfg, std::move(routeCfg));
     ctx->dispatcher = impl.dispatcher;
     ctx->stats = impl.stats;
-    // 步骤 5：启动 TCP 监听（失败 → 端口冲突/监听失败，结构化返回）。
+    // 步骤 6：启动 TCP 监听（失败 → 端口冲突/监听失败，结构化返回）。
     // 会话创建回调（onAcceptConnection 流程内，poller 线程）：注入上下文 + 最大连接数检查 + Connected 事件
     auto tcpServer = std::make_shared<toolkit::TcpServer>();
     try {
@@ -122,7 +129,7 @@ bool Engine::start(const std::string& configDir) {
         releaseServers(std::move(tcpServer), nullptr);
         return false;
     }
-    // 步骤 6：启动 UDP 监听（失败 → 回滚已启动的 TCP 监听后返回失败，fail-fast）
+    // 步骤 7：启动 UDP 监听（失败 → 回滚已启动的 TCP 监听后返回失败，fail-fast）
     auto udpServer = std::make_shared<toolkit::UdpServer>();
     try {
         udpServer->start<ServerUdpSession>(cfg.udpPort, cfg.listenAddr,
@@ -138,7 +145,7 @@ bool Engine::start(const std::string& configDir) {
     impl.ctx = std::move(ctx);
     impl.tcpServer = std::move(tcpServer);
     impl.udpServer = std::move(udpServer);
-    // 步骤 7：统计聚合器接入上下文（限速阈值取配置；快照构建数据源）+
+    // 步骤 8：统计聚合器接入上下文（限速阈值取配置；快照构建数据源）+
     // 启动统计快照定时任务（管理 poller 1s 循环：tick 构建快照并分发订阅者，spec：快照 1s 一次）
     impl.stats->attachContext(impl.ctx.get());
     impl.statsTimer = toolkit::EventPollerPool::Instance().getFirstPoller()->doDelayTask(

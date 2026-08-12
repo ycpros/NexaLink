@@ -51,25 +51,33 @@ void MessageRegistryTest::lookupAllControlNames() {
     QCOMPARE(lookupMessageName(kMsgIdErrorReport).value_or(""), "ErrorReport");
 }
 
-// 业务示例 ID 区：spec 明示 3 项名称可查询且准确
+// 业务示例 ID 区：完整表 6 项名称可查询且准确（spec 明示 3 项 + ticket 15 补全原型消息名 3 项，
+// 数值分配见 spec Further Notes）
 void MessageRegistryTest::lookupBusinessExamples() {
     QCOMPARE(lookupMessageName(kMsgIdPositionUpdate).value_or(""), "PositionUpdate");
+    QCOMPARE(lookupMessageName(kMsgIdControlCommand).value_or(""), "ControlCommand");
+    QCOMPARE(lookupMessageName(kMsgIdWeaponEvent).value_or(""), "WeaponEvent");
+    QCOMPARE(lookupMessageName(kMsgIdFormationState).value_or(""), "FormationState");
     QCOMPARE(lookupMessageName(kMsgIdEntityState).value_or(""), "EntityState");
     QCOMPARE(lookupMessageName(kMsgIdTrackBatch).value_or(""), "TrackBatch");
 }
 
-// 未注册 ID（保留/区间边界/未定案原型消息名）→ nullopt，展示层显示原始十六进制
+// 未注册 ID（保留/区间边界/未分配业务 ID）→ nullopt，展示层显示原始十六进制
 void MessageRegistryTest::lookupUnknownReturnsNullopt() {
     QVERIFY(!lookupMessageName(0x0000).has_value());
     QVERIFY(!lookupMessageName(0x1000).has_value());
+    QVERIFY(!lookupMessageName(0x1003).has_value());  // ControlCommand(0x1002) 之后未分配
+    QVERIFY(!lookupMessageName(0x1102).has_value());  // WeaponEvent(0x1101) 之后未分配
+    QVERIFY(!lookupMessageName(0x1202).has_value());  // 状态区空隙（FormationState/EntityState 之间）
     QVERIFY(!lookupMessageName(0x2202).has_value());
     QVERIFY(!lookupMessageName(0xFFFF).has_value());
 }
 
-// 名称表与 ID 常量一致性：全部内置常量 ID 均可查到名称（8 项无缺项，与 lookupXxx 用例配合防漂移）
+// 名称表与 ID 常量一致性：全部内置常量 ID 均可查到名称（11 项无缺项，与 lookupXxx 用例配合防漂移）
 void MessageRegistryTest::lookupNamesMatchConstants() {
     const uint16_t ids[] = {kMsgIdRegRequest,   kMsgIdRegResponse, kMsgIdHeartbeat,
                             kMsgIdHeartbeatAck, kMsgIdErrorReport, kMsgIdPositionUpdate,
+                            kMsgIdControlCommand, kMsgIdWeaponEvent, kMsgIdFormationState,
                             kMsgIdEntityState,  kMsgIdTrackBatch};
     int found = 0;
     for (uint16_t id : ids) {
@@ -77,5 +85,5 @@ void MessageRegistryTest::lookupNamesMatchConstants() {
             ++found;
         }
     }
-    QCOMPARE(found, 8);
+    QCOMPARE(found, 11);
 }

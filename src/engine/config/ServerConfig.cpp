@@ -7,7 +7,9 @@
 
 #include "ServerConfig.h"
 
-#include <utility>  // move
+#include <algorithm>  // find（log.level 枚举白名单判定）
+#include <iterator>   // begin/end（数组式枚举白名单遍历）
+#include <utility>    // move
 
 #include <nlohmann/json.hpp>  // 第三方单头（vendored，MIT）：配置解析（spec：nlohmann/json 单头）
 
@@ -116,7 +118,37 @@ std::optional<ConfigFieldError> loadServerConfig(const std::string& path, Server
     if (auto err = readInteger(j, "messageLineRateLimit", out.messageLineRateLimit, 1, 1000000)) {
         return err;
     }
-    // 其余字段（recordMessagePayload / log）本切片不校验，见 ServerConfig.h 职责边界
+    // 报文记录开关（可选，缺省 false；MVP 后生效——记录机制已设计，spec：recordMessagePayload 默认关）
+    if (j.contains("recordMessagePayload")) {
+        if (auto err = readBool(j, "recordMessagePayload", out.recordMessagePayload)) {
+            return err;
+        }
+    }
+    // log 段（可选对象；出现时 level/fileMaxSizeMB/fileMaxCount 三项必填——「配置日志」的完整声明，
+    // 半截段（缺滚动参数）视为配置意图不完整 fail-fast。级别枚举对齐 ZLToolKit LogLevel 名称）
+    if (j.contains("log")) {
+        if (!j["log"].is_object()) {
+            return ConfigFieldError{"log", "类型错误：应为对象"};
+        }
+        if (!j["log"].contains("level")) {
+            return ConfigFieldError{"log.level", "缺少必需字段"};
+        }
+        if (!j["log"]["level"].is_string()) {
+            return ConfigFieldError{"log.level", "类型错误：应为字符串"};
+        }
+        const std::string level = j["log"]["level"].get<std::string>();
+        static const char* const kLogLevels[] = {"trace", "debug", "info", "warn", "error", "fatal"};
+        if (std::find(std::begin(kLogLevels), std::end(kLogLevels), level) == std::end(kLogLevels)) {
+            return ConfigFieldError{"log.level", "取值范围错误：应为 trace/debug/info/warn/error/fatal"};
+        }
+        out.logLevel = level;
+        if (auto err = readInteger(j["log"], "fileMaxSizeMB", out.logFileMaxSizeMB, 1, 4096)) {
+            return err;
+        }
+        if (auto err = readInteger(j["log"], "fileMaxCount", out.logFileMaxCount, 1, 1000)) {
+            return err;
+        }
+    }
     return std::nullopt;
 }
 

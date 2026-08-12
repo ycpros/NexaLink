@@ -30,12 +30,15 @@ inline constexpr uint16_t kMsgIdHeartbeat = 0x0003;    // 心跳（客户端→�
 inline constexpr uint16_t kMsgIdHeartbeatAck = 0x0004; // 心跳应答（服务器→客户端）
 inline constexpr uint16_t kMsgIdErrorReport = 0x0005;  // 错误报告（服务器→客户端）
 
-// ---- 内置业务示例 ID（spec 明示三项；FormationState/WeaponEvent/ControlCommand 等
-//      原型消息名的数值分配随 spec 填充，见 ticket 01 遗留）----
+// ---- 内置业务示例 ID（完整表：spec 明示 3 项 + ticket 15 补全原型消息名 3 项；
+//      数值分配与 routes.json 示例规则同步，见 spec Further Notes）----
 
-inline constexpr uint16_t kMsgIdPositionUpdate = 0x1001;  // 位置更新（原型 PositionUpdate）
-inline constexpr uint16_t kMsgIdEntityState = 0x1203;     // 实体状态（原型 EntityState）
-inline constexpr uint16_t kMsgIdTrackBatch = 0x2201;      // 航迹批（原型 TrackBatch）
+inline constexpr uint16_t kMsgIdPositionUpdate = 0x1001;   // 位置更新（原型 PositionUpdate）
+inline constexpr uint16_t kMsgIdControlCommand = 0x1002;   // 控制指令（原型 ControlCommand，示例规则 3 引用）
+inline constexpr uint16_t kMsgIdWeaponEvent = 0x1101;      // 武器事件（原型 WeaponEvent）
+inline constexpr uint16_t kMsgIdFormationState = 0x1201;   // 编队状态（原型 FormationState）
+inline constexpr uint16_t kMsgIdEntityState = 0x1203;      // 实体状态（原型 EntityState）
+inline constexpr uint16_t kMsgIdTrackBatch = 0x2201;       // 航迹批（原型 TrackBatch，示例规则 2 引用）
 
 // 消息类别（ID 分区判定结果；spec：三段分区 + 0x0000 保留）
 enum class MessageClass {

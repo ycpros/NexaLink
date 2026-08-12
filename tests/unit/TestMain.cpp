@@ -13,12 +13,16 @@
 
 #include "Util/logger.h"  // ZLToolKit 日志（退出前显式释放 writer，规避静态析构顺序问题）
 
+#include "ClientsConfigTest.h"
+#include "ConfigPathsTest.h"
 #include "ControlMessagesTest.h"
 #include "FrameProtocolTest.h"
 #include "MessageRegistryTest.h"
 #include "RuleMatcherTest.h"
 #include "ScaffoldTest.h"
+#include "ServerConfigTest.h"
 #include "SessionRegistryTest.h"
+#include "integration/ConfigurationIntegrationTest.h"
 #include "integration/RoutingIntegrationTest.h"
 #include "integration/SessionLayerIntegrationTest.h"
 #include "integration/StatsEngineApiIntegrationTest.h"
@@ -33,18 +37,26 @@ int main(int argc, char* argv[]) {
     MessageRegistryTest registryTest;       // 消息 ID 注册表测试：分区判定与 ID→名称查询
     SessionRegistryTest sessionRegTest;     // 注册状态机测试：校验/踢旧/未注册拒绝
     RuleMatcherTest ruleMatcherTest;        // 路由规则匹配器测试：配置校验/匹配语义（ticket 13）
+    ServerConfigTest serverConfigTest;      // server.json 校验测试：recordMessagePayload/log 段（ticket 15）
+    ClientsConfigTest clientsConfigTest;    // clients.json 校验测试：可选元数据（ticket 15）
+    ConfigPathsTest configPathsTest;        // 配置路径拼接测试：平台无关 API（ticket 15）
     SessionLayerIntegrationTest sessionLayerTest;  // 会话层集成测试：真实 TCP/UDP 全流程（ticket 12）
     RoutingIntegrationTest routingTest;     // 路由层集成测试：多客户端按规则路由全场景（ticket 13）
     StatsEngineApiIntegrationTest statsTest;  // 统计与引擎公共 API 集成测试（ticket 14 验收）
+    ConfigurationIntegrationTest configTest;  // 配置体系集成测试：示例配置开箱即跑（ticket 15 验收）
     status |= QTest::qExec(&scaffoldTest, argc, argv);
     status |= QTest::qExec(&protocolTest, argc, argv);
     status |= QTest::qExec(&controlTest, argc, argv);
     status |= QTest::qExec(&registryTest, argc, argv);
     status |= QTest::qExec(&sessionRegTest, argc, argv);
     status |= QTest::qExec(&ruleMatcherTest, argc, argv);
+    status |= QTest::qExec(&serverConfigTest, argc, argv);
+    status |= QTest::qExec(&clientsConfigTest, argc, argv);
+    status |= QTest::qExec(&configPathsTest, argc, argv);
     status |= QTest::qExec(&sessionLayerTest, argc, argv);
     status |= QTest::qExec(&routingTest, argc, argv);
     status |= QTest::qExec(&statsTest, argc, argv);
+    status |= QTest::qExec(&configTest, argc, argv);
     // 显式释放日志资源（writer 线程 + 挂载的 channels）：全局单例的静态析构顺序与 Qt
     // 清理顺序不可控，先于 main 返回完成 ZLToolKit Logger 的全部清理，避免退出阶段竞态
     toolkit::Logger::Instance().setWriter(nullptr);

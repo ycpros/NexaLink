@@ -28,6 +28,12 @@ target_link_libraries(nexalink_tests PRIVATE
     Qt6::Network
 )
 
+# 配置集成测试读取源码 config/ 示例配置（验证「示例配置开箱即跑」，ticket 15 验收）：
+# 源码目录经编译宏注入。CMAKE_SOURCE_DIR 为 CMake 正斜杠路径，作 C++ 字符串字面量安全
+#（反斜杠会被当作转义序列）
+target_compile_definitions(nexalink_tests PRIVATE
+    NEXALINK_CONFIG_SOURCE_DIR="${CMAKE_SOURCE_DIR}/config")
+
 # /W4（不开 /WX）：统一经 cmake/Warnings.cmake
 include(${CMAKE_SOURCE_DIR}/cmake/Warnings.cmake)
 nexalink_enable_warnings(nexalink_tests)

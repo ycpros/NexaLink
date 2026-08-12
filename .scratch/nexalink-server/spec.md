@@ -161,4 +161,4 @@ Status: ready-for-agent
 - **决策出处**：8 个已解决 tickets（`.scratch/nexalink-server/issues/01`–`08`，含完整 Answer 与 schema）与 3 份研究（`research/zltoolkit-deep-dive.md` 源码行号引用、`research/linux-support.md` 跨平台清单、`research/qt-gui-facts.md` 许可结论）
 - **关键源码事实**（实施时勿违背）：ZLToolKit 无组帧组件（组帧自建、Buffer 不可缓存）；默认跨线程 send 不安全（发送限定 poller 线程）；`SessionHelper::enable` 仅 UDP 有效（踢 TCP 用 shutdown）；UDP 会话不自动超时（onManager 2s 自行回收）；日志自定义输出继承 LogChannel
 - **ADRs**：正式工程建立时，将「控制消息同帧格式」「引擎纯 C++ 不依赖 Qt（nlohmann/json）」「单进程架构」沉淀为 docs/adr/（难逆转且含真实取舍）
-- 内置业务示例 ID 表（PositionUpdate 0x1001、EntityState 0x1203、TrackBatch 0x2201 等原型消息名）与 routes.json 示例随实现填充
+- 内置业务示例 ID 表（完整 6 项，随 ticket 15 填充——ticket 01 遗留的 FormationState/WeaponEvent/ControlCommand 数值分配落库）：PositionUpdate 0x1001、ControlCommand 0x1002、WeaponEvent 0x1101、FormationState 0x1201、EntityState 0x1203、TrackBatch 0x2201；routes.json 示例（3 条示例规则：PositionUpdate(0x1001) AIR→DISPLAY / TrackBatch(0x2201) SENSOR→AIR / ControlCommand(0x1002) CONTROL-01→ALL，取自原型规则表）随实现落库

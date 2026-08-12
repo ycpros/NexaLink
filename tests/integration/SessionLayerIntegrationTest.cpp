@@ -20,7 +20,7 @@
 // 挂载全局日志收集（ZLToolKit Logger 单例；ConsoleChannel 便于 ctest 输出观察）。
 // 必须设置 AsyncLogWriter：无 writer 时 Logger 同步写 channels 且无锁，多 poller 线程并发
 // 打日志会竞争共享状态导致崩溃（官方测试先例同此：tests/test_tcpEchoServer.cpp）；
-// 日志通道配置（server.json log 段）归 ticket 15 配置层
+// 日志通道按配置初始化（server.json log 段已校验）随日志切片接入，测试固定挂 Console
 void SessionLayerIntegrationTest::initTestCase() {
     toolkit::Logger::Instance().setWriter(std::make_shared<toolkit::AsyncLogWriter>());
     m_log = std::make_shared<TestLogCollector>();
@@ -70,7 +70,7 @@ QJsonObject SessionLayerIntegrationTest::defaultServerConfig() const {
     return cfg;
 }
 
-// 写 routes.json（固定组列表，与默认示例一致）
+// 写 routes.json（测试自有组列表；示例配置 config/routes.json 为 AIR/DISPLAY/SENSOR，与本测试无关）
 void SessionLayerIntegrationTest::writeRoutesConfig() const {
     QFile file(configDirPath() + QStringLiteral("/routes.json"));
     QVERIFY(file.open(QIODevice::WriteOnly));

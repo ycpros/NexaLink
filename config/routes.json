@@ -1,5 +1,9 @@
 {
-  "groups": ["SIM", "RADAR", "DISPLAY"],
+  "groups": ["AIR", "DISPLAY", "SENSOR"],
   "defaultAction": "drop",
-  "rules": []
+  "rules": [
+    { "priority": 10, "msgId": "0x1001", "src": "AIR", "targets": ["DISPLAY"] },
+    { "priority": 20, "msgId": "0x2201", "src": "SENSOR", "targets": ["AIR"] },
+    { "priority": 30, "msgId": "0x1002", "src": "CONTROL-01", "targets": ["ALL"] }
+  ]
 }

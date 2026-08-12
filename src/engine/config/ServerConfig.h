@@ -4,7 +4,8 @@
  *
  * 职责边界：本模块只负责 server.json 的读取与字段校验（缺字段/类型错/范围错 → fail-fast 返回首个错误）。
  * messageLineRateLimit 由 ticket 14 统计层切片接入（消息行限速阈值，统计层实际使用者）；
- * recordMessagePayload / log 段由 ticket 15「配置层完成」切片校验，本切片加载的字段以实际使用者为限。
+ * recordMessagePayload / log 段由 ticket 15 校验完成——字段仅承载校验结果（含默认值），
+ * 实际消费（报文记录开关 / 日志通道初始化）随对应切片接入。
  *
  * @project NexaLink Server
  */
@@ -32,6 +33,10 @@ struct ServerConfig {
     bool crcFailureKick = false;             // CRC 失败断开开关（默认关：CRC 失败不计入升级断开计数）
     uint32_t parseFailureKickThreshold = 10; // 解析失败升级阈值（连续 N 次失败断开，成功一帧清零）
     uint32_t messageLineRateLimit = 100;     // 消息行限速阈值（条/秒；超限丢弃 + 计数，spec：默认 100）
+    bool recordMessagePayload = false;       // 记录完整消息报文开关（默认关；MVP 后生效——当前仅校验承载）
+    std::string logLevel = "info";           // 日志级别（log.level；∈ trace/debug/info/warn/error/fatal，缺省 info）
+    uint32_t logFileMaxSizeMB = 128;         // 日志文件滚动大小上限（log.fileMaxSizeMB，缺省 128）
+    uint32_t logFileMaxCount = 30;           // 日志文件滚动保留份数（log.fileMaxCount，缺省 30）
 };
 
 // 配置错误（结构化：字段路径 + 中文详情；供 GUI 对话框展示与集成测试断言）
@@ -41,10 +46,11 @@ struct ConfigFieldError {
 };
 
 // 加载并校验 server.json。
-// path: 配置文件路径（引擎按 configDir 拼出）。
+// path: 配置文件路径（引擎按 configDir 拼出，见 config/ConfigPaths.h）。
 // 成功返回 nullopt 并填充 out；失败返回首个错误（fail-fast，spec：配置错误启动失败）。
-// 校验范围：会话层（ticket 12）与统计层（ticket 14 消息行限速）使用的字段（见 ServerConfig 成员注释）；
-// recordMessagePayload / log 段存在与否、类型与否本切片不校验（ticket 15）。
+// 校验范围：会话层/统计层使用的字段 + recordMessagePayload（可选 bool，缺省 false）+
+// log 段（可选对象，出现时 level 必填 ∈ 枚举、fileMaxSizeMB/fileMaxCount 必填正整数，
+// 与全字段示例 config/server.json 对齐）；全部字段默认值与 spec 配置层一致。
 std::optional<ConfigFieldError> loadServerConfig(const std::string& path, ServerConfig& out);
 
 // 注：routes.json 的加载与校验（组列表 + defaultAction + rules）在路由层
