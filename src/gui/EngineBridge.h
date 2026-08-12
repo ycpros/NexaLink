@@ -1,0 +1,86 @@
+/**
+ * @file EngineBridge.h
+ * @brief 引擎桥：引擎事件（三类回调）→ Qt 信号跨线程投递，GUI→引擎命令转发。
+ *
+ * 职责边界（spec 管理控制台：引擎→GUI 事件回调包装为 Qt 信号（queued connection，
+ * 自定义类型注册元类型）；GUI→引擎命令经引擎 API 异步投递 poller 线程）：
+ * - 独占持有 nexalink::Engine 实例（单进程：GUI 与引擎同进程，Engine 生命周期随桥）；
+ * - 引擎三类事件回调（poller 线程触发）内发信号——QObject 跨线程 AutoConnection
+ *   自动转 queued 投递 GUI 线程（research/qt-gui-facts.md 4）；
+ * - 引擎事件负载类型注册元类型（Q_DECLARE_METATYPE + qRegisterMetaType，queued 信号
+ *   参数拷贝的前提，research 4.2）；
+ * - GUI→引擎命令（启动/停止/断开）直接调引擎公共 API（engine.h 声明任意线程可调，
+ *   kickClient 内部经 EventPoller::async 投递——发送纪律在引擎侧保证）。
+ *
+ * @project NexaLink Server
+ */
+
+#pragma once
+
+#include <QObject>
+#include <QString>
+
+#include "engine.h"  // nexalink::Engine / SessionEvent / StatsSnapshot / MessageLineEvent / StartError
+
+// 引擎事件负载注册为 Qt 元类型：queued connection 跨线程投递时 Qt 需按类型拷贝参数
+//（research 4.2：Qt 6 仍需声明 + 运行期注册，缺省报 "Cannot queue arguments of type"）
+Q_DECLARE_METATYPE(nexalink::SessionEvent)
+Q_DECLARE_METATYPE(nexalink::StatsSnapshot)
+Q_DECLARE_METATYPE(nexalink::MessageLineEvent)
+
+// 引擎桥（QObject，GUI 线程创建与使用）。
+// 线程安全：本对象及信号槽仅 GUI 线程使用；引擎回调在引擎内部线程（会话 poller/管理 poller）
+// 触发，发信号由 Qt 自动转 queued（回调须快速返回——发信号即返回，不阻塞 poller）。
+class EngineBridge : public QObject {
+    Q_OBJECT
+
+public:
+    // configDir: --config-dir 解析结果（空 = 缺省可执行文件同目录；Engine::start 消费，
+    // ticket 16 挂账接线点——GUI 侧配置目录经此传入引擎）
+    explicit EngineBridge(const QString& configDir, QObject* parent = nullptr);
+
+    // 析构：先清空引擎事件订阅（GUI 关闭时调用语义，engine.h），Engine 析构自动 stop
+    ~EngineBridge() override;
+
+    // 启动服务器（GUI 线程调用；成功发射 serverStarted 并置运行状态，失败返回 false，
+    // 详情经 lastStartError 读取——启动失败分级对话框数据源）
+    bool startServer();
+
+    // 停止服务器（幂等；Engine::stop 同步等待网络资源释放，完成后发射 serverStopped）
+    void stopServer();
+
+    // 按客户端 ID 断开会话（GUI「断开所选」预留——ticket 18 客户端管理页消费；
+    // 引擎侧跨线程安全，内部经事件循环投递会话 poller 执行）
+    void kickClient(const QString& clientId);
+
+    // 运行状态指示（运行中/已停止；startServer 成功置 true / stopServer 置 false）
+    bool isRunning() const;
+
+    // 最近一次 startServer 失败的详情（失败后读取；startServer 成功时复位为 None）
+    const nexalink::StartError& lastStartError() const;
+
+signals:
+    // 会话事件（连接/断开/心跳超时；poller 线程回调 → queued 投递 GUI 线程）
+    void sessionEvent(const nexalink::SessionEvent& ev);
+
+    // 统计快照（管理 poller 1s 一次；总览页统计卡/实例卡/流量图/客户端表/丢弃计数数据源）
+    void statsSnapshot(const nexalink::StatsSnapshot& snap);
+
+    // 消息行（会话 poller；限速放行后触发，实时消息终端数据源）
+    void messageLine(const nexalink::MessageLineEvent& line);
+
+    // 服务器启动成功（运行状态指示切换「运行中」；实例卡读取配置/运行时长起算的时机）
+    void serverStarted();
+
+    // 服务器已停止（运行状态指示切换「已停止」；页面数据清空的时机）
+    void serverStopped();
+
+private:
+    // 运行状态维护（start 成功置位 / stop 复位；引擎侧无公共状态查询，桥内单一来源）
+    void setRunning(bool running);
+
+    QString m_configDir;            // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录）
+    nexalink::Engine m_engine;      // 引擎实例（独占持有；析构自动 stop 释放网络资源）
+    nexalink::StartError m_lastError;  // 最近一次启动失败详情（startServer 失败后读取）
+    bool m_running = false;         // 运行状态标记（仅 GUI 线程读写）
+};

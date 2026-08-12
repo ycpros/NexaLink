@@ -7,10 +7,26 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
 # WIN32：GUI 子系统（无控制台窗口）
+# ticket 17 新增文件（EngineBridge 桥接 / OverviewPage 总览页 / StatCard / TrafficChart 自绘流量图 /
+# ClientsTableModel / Theme 暗色主题 / resources.qrc 图标——AUTORCC 编译资源）
 add_executable(nexalink_gui WIN32
     main.cpp
     MainWindow.cpp
     MainWindow.h
+    EngineBridge.cpp
+    EngineBridge.h
+    OverviewPage.cpp
+    OverviewPage.h
+    StatCard.cpp
+    StatCard.h
+    TrafficChart.cpp
+    TrafficChart.h
+    ClientsTableModel.cpp
+    ClientsTableModel.h
+    Theme.cpp
+    Theme.h
+    Format.h
+    resources.qrc
 )
 
 target_link_libraries(nexalink_gui PRIVATE

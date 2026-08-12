@@ -1,0 +1,76 @@
+/**
+ * @file EngineBridge.cpp
+ * @brief 引擎桥实现：回调 → 信号转发（queued）+ 命令转发引擎 API。
+ *
+ * @project NexaLink Server
+ */
+
+#include "EngineBridge.h"
+
+#include <QMetaType>  // qRegisterMetaType（queued 信号参数类型注册）
+
+EngineBridge::EngineBridge(const QString& configDir, QObject* parent)
+    : QObject(parent), m_configDir(configDir) {
+    // 元类型运行期注册：须在第一次 connect（queued 信号投递）之前完成——
+    // 本构造在 MainWindow 接线 connect 之前执行（research 4.2：缺省运行时错误）
+    qRegisterMetaType<nexalink::SessionEvent>();
+    qRegisterMetaType<nexalink::StatsSnapshot>();
+    qRegisterMetaType<nexalink::MessageLineEvent>();
+
+    // 引擎事件订阅：回调在引擎内部线程触发，函数体仅发信号（Qt 跨线程 AutoConnection
+    // 自动转 queued 投递 GUI 线程；回调快速返回，不阻塞 poller——engine.h 线程安全语义）。
+    // 注意：信号参数为 const 引用，queued 投递时按已注册元类型拷贝副本，线程安全
+    m_engine.addSessionEventCallback([this](const nexalink::SessionEvent& ev) {
+        emit sessionEvent(ev);
+    });
+    m_engine.addStatsSnapshotCallback([this](const nexalink::StatsSnapshot& snap) {
+        emit statsSnapshot(snap);
+    });
+    m_engine.addMessageLineCallback([this](const nexalink::MessageLineEvent& line) {
+        emit messageLine(line);
+    });
+}
+
+EngineBridge::~EngineBridge() {
+    // GUI 关闭时序：先清空引擎事件订阅（回调不再触发），Engine 成员析构自动 stop
+    //（幂等；网络资源在 GUI 线程析构路径释放——Engine 已按此设计）
+    m_engine.clearSessionEventCallbacks();
+    m_engine.clearStatsSnapshotCallbacks();
+    m_engine.clearMessageLineCallbacks();
+}
+
+bool EngineBridge::startServer() {
+    // 启动：配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录——Engine::start 语义）。
+    // 引擎 API 任意线程可调（engine.h），GUI 线程直接调用即可；失败详情结构化返回
+    //（配置错误/端口冲突/初始化失败——启动失败分级对话框数据源，ticket 04 定案）
+    if (!m_engine.start(m_configDir.toStdString())) {
+        m_lastError = m_engine.lastStartError();
+        return false;
+    }
+    m_lastError = {};  // 启动成功：复位失败详情（engine.h：成功后重置为 None）
+    setRunning(true);
+    emit serverStarted();
+    return true;
+}
+
+void EngineBridge::stopServer() {
+    m_engine.stop();  // 幂等（未运行无动作）；同步等待网络资源释放后返回
+    setRunning(false);
+    emit serverStopped();
+}
+
+void EngineBridge::kickClient(const QString& clientId) {
+    m_engine.kickClient(clientId.toStdString());
+}
+
+bool EngineBridge::isRunning() const {
+    return m_running;
+}
+
+const nexalink::StartError& EngineBridge::lastStartError() const {
+    return m_lastError;
+}
+
+void EngineBridge::setRunning(bool running) {
+    m_running = running;
+}

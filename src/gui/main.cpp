@@ -1,11 +1,12 @@
 /**
  * @file main.cpp
- * @brief 管理控制台入口：解析命令行参数并启动 Qt 应用主窗口。
+ * @brief 管理控制台入口：应用主题 + 命令行解析 + 主窗口。
  *
  * @project NexaLink Server
  */
 
 #include "MainWindow.h"
+#include "Theme.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -18,9 +19,13 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("NexaLink"));
     app.setOrganizationName(QStringLiteral("NexaLink"));
 
+    // 全局暗色主题（Fusion + 暗色 QPalette）：须在任何控件创建之前调用（Theme.cpp）——
+    // spec：Fusion 暗色主题与图标资源在全部页面一致
+    applyDarkTheme(app);
+
     // --config-dir <目录>：覆盖默认配置目录（exe 同目录），spec 用户故事 30——多部署共存。
     // WIN32 GUI 子系统无控制台，参数经 QCommandLineParser（Qt6::Core）解析，无 getopt 依赖；
-    // 解析结果随 MainWindow 转交引擎启动接线（Engine::start(configDir)，ticket 17 接入）
+    // 解析结果经 EngineBridge 转交引擎启动接线（Engine::start(configDir)，ticket 16 挂账）
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("NexaLink 管理控制台（通用通信服务器）"));
     const QCommandLineOption configDirOption(
@@ -34,5 +39,7 @@ int main(int argc, char* argv[]) {
     MainWindow window(configDir);
     window.show();
 
+    // 退出码：正常关闭 0；初始化失败（启动失败分级 ③）经 qApp->exit(1) 退出——
+    // 引擎启动错误结构化返回（spec：初始化失败退出码 1）
     return app.exec();
 }

@@ -1,0 +1,9 @@
+<RCC>
+    <!-- 图标资源（手写 SVG：简单几何线条，无第三方许可依赖——research 5.1：
+         QStyle::standardIcon 无业务语义图标、fromTheme Windows 不可用，须 QRC 打包） -->
+    <qresource prefix="/icons">
+        <file alias="play.svg">icons/play.svg</file>
+        <file alias="stop.svg">icons/stop.svg</file>
+        <file alias="server.svg">icons/server.svg</file>
+    </qresource>
+</RCC>
