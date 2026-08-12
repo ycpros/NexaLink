@@ -1,6 +1,8 @@
-# Spec: NexaLink 通信服务器（MVP）
+# Spec: NexaLink 通信服务器（MVP + 界面演进）
 
 Status: ready-for-agent
+
+> 演进（2026-08-12 grilling 定案，ticket 20–25）：管理控制台补齐至原型六页——消息监控/消息路由/服务器配置在线编辑（写回 + 重启生效，ADR 0004）、侧边栏导航、消息行扩展与报文记录。本文件即为演进后的契约。
 
 ## Problem Statement
 
@@ -11,7 +13,7 @@ Status: ready-for-agent
 一个**单进程**桌面程序（引擎 + 管理控制台），开箱即可运行：
 
 - **服务器内核**（引擎）：ZLToolKit 之上实现自定义二进制协议——TCP/UDP 双协议监听、客户端注册（仅 ID 无凭据）、应用层心跳与断线检测、按优先级规则表的消息路由（单播/组播/广播/本地处理预留）、会话级统计与监控数据三轨推送
-- **管理控制台**（Qt Widgets）：只读三页——总览（实时统计与流量图）、客户端管理（列表/搜索/断开）、系统日志（级别过滤）；启动/停止服务器
+- **管理控制台**（Qt Widgets）：侧边栏导航六页（信息架构与原型一致）——总览（实时统计与流量图）、客户端管理（列表/搜索/过滤/断开）、消息监控（hex 流式终端/过滤/导出）、消息路由（规则在线 CRUD + 写回重启生效）、系统日志（级别过滤）、服务器配置（参数表单 + 写回重启生效）；启动/停止服务器
 - **三份 JSON 配置**：server.json / clients.json / routes.json，启动加载、重启生效、配置错误 fail-fast
 - **模拟客户端工具** `tx_cli`：命令行发任意帧/注册/心跳/模拟断线，兼作测试与现场调试
 - **测试**：单元（协议/路由/状态机）+ 集成（真 TCP/UDP 全流程）+ ctest 一键运行
@@ -29,7 +31,7 @@ Status: ready-for-agent
 9. 作为服务器管理员，我想在系统日志页看到引擎与应用混合的日志流并按级别过滤、搜索，以便排查问题
 10. 作为服务器管理员，我想在 GUI 上看到运行状态指示（运行中/已停止）并一键切换，以便直观控制服务器
 11. 作为服务器管理员，我想配置监听地址、TCP/UDP 端口、工作线程数、最大连接数，以便按部署环境调整
-12. 作为服务器管理员，我想配置心跳周期、断线阈值、最大包长、协议版本、CRC 断开开关、解析失败阈值，以便适配网络条件
+12. 作为服务器管理员，我想配置心跳周期、断线阈值、最大包长、CRC 断开开关、解析失败阈值、消息行限速、报文记录开关，以便适配网络条件（协议版本为帧协议编译期常量，不可配置）
 13. 作为服务器管理员，我想配置错误时（配置文件非法/端口被占/初始化失败）收到明确错误对话框，以便快速修复
 14. 作为仿真节点客户端，我想用自报客户端 ID + 分组名 + 类型注册，以便进入系统并获得服务资格
 15. 作为客户端，我想收到注册应答（成功或失败原因——版本不匹配/ID 非法/分组不存在/服务器已满），以便确认接入状态
@@ -50,8 +52,11 @@ Status: ready-for-agent
 30. 作为管理员，我想通过命令行 `--config-dir` 指定配置目录，以便多部署共存
 31. 作为测试人员，我想用 `tx_cli` 模拟客户端（注册/心跳/发任意消息/断开/解析失败帧），以便测试与现场调试
 32. 作为开发者，我想运行 ctest 一键执行单元与集成测试，以便回归验证
-33. 作为管理员，我想开关「记录完整消息报文」并导出 CSV / hex（MVP 后），以便深度诊断
+33. 作为管理员，我想开关「记录完整消息报文」并导出 CSV / hex，以便深度诊断
 34. 作为管理员，我想客户端分组归属可校验（组名必须存在于配置的组列表），以便路由目标可靠
+35. 作为管理员，我想在消息监控页实时查看业务消息（方向/时间戳/报文 hex），按消息 ID/客户端 ID/方向过滤并导出 CSV / hex，以便深度诊断
+36. 作为管理员，我想在消息路由页在线增删改路由规则、启用禁用，保存后重启生效，以便快速调整路由
+37. 作为管理员，我想在服务器配置页在线修改全部服务器参数并保存，重启后生效，以便免手编 JSON
 
 ## Implementation Decisions
 
@@ -95,13 +100,16 @@ Status: ready-for-agent
 - 自研计数器（不用 ZLToolKit SpeedStatistic）：每会话 rx/tx 字节与消息数累计 + 1s 窗口速率；全局聚合 + 心跳超时/解析失败/路由丢弃计数
 - 引擎处理延迟：解析→路由完成处单调时钟计时，1s 窗口平均/最大（与心跳 RTT 独立——RTT 由客户端经时间戳回显测得）
 - 三轨推送：①统计快照 1s 一次；②会话事件（连接/断开/心跳超时）即推；③消息行限速（默认 100 条/s，超限丢弃 + 计数，阈值可配）
+- 消息行字段：方向（RX/TX/SYS 三态——SYS 承载解析失败/CRC 错误事件行）、时间戳、消息 ID、序号、来源、载荷长度（Len 列数据源——截断 hex 不可还原长度）、截断报文 hex（载荷前 64B + 省略标记，展示行性能有界）、结果描述；完整报文只在报文记录缓冲（展示与记录分层）
+- 报文记录：`recordMessagePayload` 开启后按会话环形缓冲（每会话 500 + 全局 10000），记录字段（时间戳/方向/会话 ID/消息名/长度/完整帧 hex），记录须拷贝 Buffer（性能代价明示）；导出 API 按过滤条件（会话/消息 ID/方向）取缓冲快照，GUI 格式化 CSV/hex 写文件；不做缓冲浏览器 UI（导出即诊断出口）
 - 统计生命周期：仅在线会话，断开即弃（无历史统计）
 
 **配置层（nlohmann/json 单头，MIT）**
-- server.json：监听地址、TCP 端口、UDP 端口、工作线程数、最大连接数（默认 2048）、心跳周期（3s）、断线阈值（10s）、最大包长（8MB）、CRC 失败断开开关（默认关）、解析失败升级阈值（默认 10 次）、消息行限速（100 条/s）、`recordMessagePayload`（默认关，MVP 后生效）、日志级别/滚动参数
+- server.json：监听地址、TCP 端口、UDP 端口、工作线程数、最大连接数（默认 2048）、心跳周期（3s）、断线阈值（10s）、最大包长（8MB）、CRC 失败断开开关（默认关）、解析失败升级阈值（默认 10 次）、消息行限速（100 条/s）、`recordMessagePayload`（默认关）、日志级别/滚动参数
 - clients.json：预置客户端元数据（可选，MVP 允许空）
-- routes.json：`groups` 组列表 + `defaultAction` + `rules[{priority, msgId, src?, targets[]}]`（完整 schema 见 ticket「路由规则 schema 与匹配语义」Answer）
+- routes.json：`groups` 组列表 + `defaultAction` + `rules[{priority, msgId, src?, targets[], enabled?(缺省 true)}]`——`enabled=false` 规则跳过匹配但仍参与启动校验（防禁用规避控制区 ID 校验）（完整 schema 见 ticket「路由规则 schema 与匹配语义」Answer）
 - 启动时加载校验，任何错误 fail-fast（见异常纪律）；`--config-dir` 覆盖默认配置目录
+- 在线编辑（服务器配置页/消息路由页）：保存经整体校验后 `ordered_json` 写回原文件（键序保持 + `.bak` 备份），重启生效，不做热生效（ADR 0004）；写回逻辑下沉引擎库 config 模块（配置文档对象：校验 + 序列化 + 备份 + 原子写），GUI 只做表单绑定与保存触发——写回行为可自动化测试
 
 **异常纪律**
 - onRecv 入口统一 try/catch 边界：解析/路由/统计异常一律「丢弃该帧 + 计数 + WARN」，不向上抛；解析器抛 `ProtocolException`（携错误码 5）由边界处理；Router/Stats 模块入口即异常边界
@@ -110,17 +118,18 @@ Status: ready-for-agent
 
 **引擎公共 API（测试 seam）**
 - 生命周期：启动（配置路径）/ 停止（幂等、可重复）
-- 事件订阅：统计快照 / 会话事件 / 消息行三类回调（实现为注册回调集合，GUI 层包装为 Qt 信号）
+- 事件订阅：统计快照 / 会话事件 / 消息行 / 日志行四类回调（实现为注册回调集合，GUI 层包装为 Qt 信号）；会话事件与快照行含 clientType（注册类型，未注册为未知）
 - 会话操作：按 ID 断开会话
+- 报文记录导出：按过滤条件（会话/消息 ID/方向）取环形缓冲快照（回调式返回）
 - 启动错误：结构化返回（配置错误详情 / 端口冲突 / 初始化失败），供 GUI 对话框展示
 
 ### 管理控制台（nexalink_gui，Qt Widgets）
 
-- 只读三页：总览（4 统计卡 + 服务器实例卡 + 自绘流量图 + 最近客户端表 + 实时消息终端）、客户端管理（表格：搜索/过滤/断开所选）、系统日志（级别过滤/搜索/暂停/清空）
+- 六页（侧边栏 + 顶栏导航，信息架构与原型一致，视觉沿用 Fusion 暗色，不逐像素对齐）：总览（4 统计卡 + 服务器实例卡 + 自绘流量图 + 最近客户端表含类型列 + 实时消息终端）、客户端管理（表格：搜索/过滤/断开所选，含类型列）、消息监控（hex 流式终端：方向标签/时间戳/Msg/Seq/Len/截断 hex + 过滤/暂停/清空/导出）、消息路由（规则表 + 在线 CRUD + 启用禁用 + 校验 + 写回重启生效 + 路由模型示意）、系统日志（级别过滤/搜索/暂停/清空）、服务器配置（server.json 全字段表单 + 即时校验 + 写回重启生效 + 恢复默认）
 - 技术：QTableView + QAbstractTableModel（批量通知 + 节流）；QPlainTextEdit + 最大行数上限（日志终端）；实时流量图**自绘 QPainter**（环形缓冲 + 10–20Hz QTimer 合并刷新——Qt Charts 因 GPL-3.0-only 许可排除）；Fusion 风格 + 暗色 QPalette；QRC 打包开源 SVG 图标集
 - 引擎→GUI：引擎事件回调包装为 Qt 信号（queued connection，自定义类型注册元类型）；GUI→引擎：命令经引擎 API 异步投递 poller 线程
 - 启动失败：按分级弹错误对话框（配置错误 fail-fast / 端口冲突可重试 / 初始化失败退出码 1）；命令失败反馈状态栏不静默吞错
-- 配置页 MVP 不做（配置只读展示可选延后），配置经文件编辑 + 重启生效
+- 明确不做的原型装饰元素：快速配置模态框（启动流程已定案）、客户端页刷新按钮（实时刷新冗余）、统计卡趋势副文本、实例卡可编辑表单（编辑入口在服务器配置页）；配置页不展示幻影字段（认证开关/协议版本）
 
 ### 模拟客户端（tx_cli，可执行）
 
@@ -144,21 +153,31 @@ Status: ready-for-agent
 - **先例**：参考 ZLToolKit 自带 tests（tests/test_tcpEchoServer.cpp 等，其 ctest 集成方式）
 - **不测**：GUI（MVP 手动验证，由集成测试覆盖引擎全部行为保证 GUI 下层稳定）
 
+### 演进切片（ticket 20–25）测试决策
+
+- **Seam 体系不变**：演进不新增 seam——主 seam（引擎公共 API）+ 单元 seam（引擎库纯逻辑模块）全库 seam 数保持 1；GUI 依旧不测（项目惯例），验收沿用 Windows UI Automation 驱动真实 GUI 进程的先例（ticket 17/18）
+- **消息行扩展 / clientType**：集成测试经真实 socket 驱动，断言事件字段（direction/timestampMs/截断 hex/SYS 事件行、会话事件与快照行 clientType）；StatsEngineApiIntegrationTest 先例扩展
+- **报文记录 + 导出**：集成测试——开关关闭不记录、开启后环形缓冲按会话 500/全局 10000 上限滚动、字段完整；导出 API 按过滤条件（会话/消息 ID/方向）返回快照，过滤正确
+- **rules.enabled**：RuleMatcher 单元（禁用跳过匹配 + 缺省启用兼容）+ 配置校验单元（禁用规则含控制区 ID 仍启动校验报错）
+- **配置/路由写回**：写回逻辑下沉引擎库 config 模块（ConfigWriter 形态，GUI 不持写盘逻辑）——单元测试（ordered_json 键序保持、`.bak` 备份、校验失败不写盘、恢复默认序列化）+ 集成测试（写回 → 重启 → 新配置/新规则生效，如改端口重启后新端口监听）
+- **回归纪律**：演进各 ticket 完成后既有用例（192）全量回归，消息行/快照字段向后兼容
+
 ## Out of Scope
 
-- 消息监控页、路由规则在线编辑、服务器配置页（MVP 后；报文记录机制已设计：环形缓冲每会话 500 + 全局 10000、全局开关 `recordMessagePayload`、导出 CSV + hex）
+- 报文记录缓冲浏览器（历史回看 UI，导出即诊断出口；环形缓冲每会话 500 + 全局 10000、全局开关 `recordMessagePayload` 已实现）
 - 正式客户端 SDK（仅服务器 + tx_cli 工具）
 - 数据库 / 消息持久化 / 历史会话统计
 - 传输加密（TLS/KCP）与增强认证（QoS 标志位已在帧中预留）
 - 双进程 / 分布式部署
-- Linux 构建验证（代码按跨平台纪律书写，验证放 MVP 验收后第一周；CI matrix workflow MVP 期间写好先只跑 Windows job）
+- 配置/路由热生效（在线编辑写回文件 + 重启生效，ADR 0004）
+- Linux 构建验证（代码按跨平台纪律书写；CI 双平台 workflow 已写好，演进切片（ticket 20–25）完成时开启 Linux job——只构建引擎 + ctest，GUI 仍 Windows 验证）
 - 安装器（NSIS/MSI）、Windows 服务化、无头模式
 - 性能基准与压测工具（spec 阶段确认目标后另立）
 
 ## Further Notes
 
-- **术语表**：根 `CONTEXT.md`（客户端/会话/帧/消息/控制消息/业务消息/注册/心跳/错误码/路由规则/引擎/管理控制台），后续文档与代码必须沿用
-- **决策出处**：8 个已解决 tickets（`.scratch/nexalink-server/issues/01`–`08`，含完整 Answer 与 schema）与 3 份研究（`research/zltoolkit-deep-dive.md` 源码行号引用、`research/linux-support.md` 跨平台清单、`research/qt-gui-facts.md` 许可结论）
+- **术语表**：根 `CONTEXT.md`（客户端/客户端 ID/会话/分组/帧/消息/控制消息/业务消息/注册/客户端类型/心跳/错误码/路由规则/消息行/报文记录/引擎/管理控制台/消息监控页/消息路由页/服务器配置页），后续文档与代码必须沿用
+- **决策出处**：8 个已解决 tickets（`.scratch/nexalink-server/issues/01`–`08`，含完整 Answer 与 schema）、3 份研究（`research/zltoolkit-deep-dive.md` 源码行号引用、`research/linux-support.md` 跨平台清单、`research/qt-gui-facts.md` 许可结论）与演进定案（`issues/20`–`25`，2026-08-12 grilling + to-tickets 垂直切片）
 - **关键源码事实**（实施时勿违背）：ZLToolKit 无组帧组件（组帧自建、Buffer 不可缓存）；默认跨线程 send 不安全（发送限定 poller 线程）；`SessionHelper::enable` 仅 UDP 有效（踢 TCP 用 shutdown）；UDP 会话不自动超时（onManager 2s 自行回收）；日志自定义输出继承 LogChannel
-- **ADRs**：正式工程建立时，将「控制消息同帧格式」「引擎纯 C++ 不依赖 Qt（nlohmann/json）」「单进程架构」沉淀为 docs/adr/（难逆转且含真实取舍）
+- **ADRs**：`docs/adr/` 已沉淀 0001（控制消息同帧格式）/ 0002（引擎纯 C++ 不依赖 Qt）/ 0003（单进程架构）/ 0004（在线编辑写回 + 重启生效，不做热生效）
 - 内置业务示例 ID 表（完整 6 项，随 ticket 15 填充——ticket 01 遗留的 FormationState/WeaponEvent/ControlCommand 数值分配落库）：PositionUpdate 0x1001、ControlCommand 0x1002、WeaponEvent 0x1101、FormationState 0x1201、EntityState 0x1203、TrackBatch 0x2201；routes.json 示例（3 条示例规则：PositionUpdate(0x1001) AIR→DISPLAY / TrackBatch(0x2201) SENSOR→AIR / ControlCommand(0x1002) CONTROL-01→ALL，取自原型规则表）随实现落库

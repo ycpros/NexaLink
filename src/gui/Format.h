@@ -10,10 +10,14 @@
 
 #pragma once
 
-#include <QLocale>  // QLocale（千分位分组符号）
+#include <QDateTime>  // QDateTime（消息行时间戳 → 本地时间展示）
+#include <QLocale>    // QLocale（千分位分组符号）
 #include <QString>
 
 #include <cstdint>  // uint8_t（客户端类型展示入参）
+
+#include "engine.h"               // MessageLineEvent / MessageDirection（消息行展示格式化入参）
+#include "protocol/MessageRegistry.h"  // lookupMessageName（消息 ID → 名称映射）
 
 namespace nexalink_gui {
 
@@ -87,6 +91,47 @@ inline QString formatClientType(uint8_t clientType) {
     default:
         return QStringLiteral("—");
     }
+}
+
+// 消息名展示（内置 ID→名称注册表映射；未知 ID 显示 "0xXXXX" 原始形式，spec：监控显示）。
+// 原为 OverviewPage 静态成员，ticket 21 消息监控页共用后上移本头（单一来源）
+inline QString formatMessageName(uint16_t msgId) {
+    const auto name = nexalink::lookupMessageName(msgId);
+    if (name) {
+        return QStringLiteral("0x%1 %2")
+            .arg(msgId, 4, 16, QLatin1Char('0'))
+            .arg(QString::fromUtf8(name->data(), static_cast<int>(name->size())));
+    }
+    return QStringLiteral("0x%1").arg(msgId, 4, 16, QLatin1Char('0'));
+}
+
+// 消息行时间展示（事件自带服务器毫秒时钟 → 本地时区 "HH:mm:ss.zzz"；引擎与 GUI 同进程，
+// 时钟一致——用事件时间戳而非 GUI 当前时间，忠实展示引擎事件时刻，ticket 21）
+inline QString formatMessageTime(uint64_t timestampMs) {
+    return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampMs))
+        .toString(QStringLiteral("HH:mm:ss.zzz"));
+}
+
+// 消息行正文展示（总览页实时消息终端与消息监控页共用，ticket 21）：
+// RX 行：「0x1001 PositionUpdate  seq=7  len=6  src=SIM-01  616263646566  → 2 targets…」
+//（消息 ID 与名称 / 序号 / 长度 / 来源客户端 / 截断 hex / 结果描述；空字段省略——不显示
+// 占位噪音）；
+// SYS 行：失败描述即正文（msgId/seq/Len/hex 无意义恒为空，展示层不显示空字段）
+inline QString formatMessageLineBody(const nexalink::MessageLineEvent& line) {
+    if (line.direction == nexalink::MessageDirection::Sys) {
+        // SYS 事件行：失败描述即正文（方向标签由终端组件着色，正文不再重复语义）
+        return QString::fromStdString(line.detail);
+    }
+    QString body = formatMessageName(line.msgId);
+    body += QStringLiteral("  seq=%1  len=%2").arg(line.seq).arg(line.payloadLen);
+    if (!line.sourceClientId.empty()) {
+        body += QStringLiteral("  src=%1").arg(QString::fromStdString(line.sourceClientId));
+    }
+    if (!line.payloadHex.empty()) {
+        body += QStringLiteral("  %1").arg(QString::fromStdString(line.payloadHex));
+    }
+    body += QStringLiteral("  %1").arg(QString::fromStdString(line.detail));
+    return body;
 }
 
 }  // namespace nexalink_gui

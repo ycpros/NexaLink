@@ -394,9 +394,12 @@ void ServerSessionBase::handleReject(ErrorCode code) {
 // 帧结构解析失败：丢弃 + 计数 + WARN 限频；连续 N 次升级断开（成功一帧清零由 onRecv 路径保证）。
 // CRC 失败受开关约束：默认关 = 不计入升级计数（无线/干扰环境偶发 CRC 错误不断连）。
 // 全局解析失败计数先行上报（快照累计导出；口径 = 帧级失败三类——魔数/CRC/长度，
-// 载荷结构非法帧已成功解码不在此列，spec 03：解析失败率 = 帧解析失败数/总帧数）
+// 载荷结构非法帧已成功解码不在此列，spec 03：解析失败率 = 帧解析失败数/总帧数）；
+// SYS 事件行统一在入口上报（三类失败各一行，ticket 21：SYS 承载解析失败/CRC 错误事件行，
+// 与升级开关无关——展示是恒定的，断开策略是配置的）
 void ServerSessionBase::handleParseFailure(FrameStatus st) {
     m_ctx->stats->onParseFailure();
+    reportSysLine(parseFailureDesc(st));
     if (st == FrameStatus::CrcError && !m_ctx->config.crcFailureKick) {
         // 开关关：仅丢弃 + 限频 WARN + 单独计数（统计导出，ticket 14）
         ++m_crcFailCount;
@@ -414,10 +417,25 @@ void ServerSessionBase::handleParseFailure(FrameStatus st) {
 // 裁定记录：ticket 12 Comments）
 void ServerSessionBase::handleProtocolException(const ProtocolException& ex) {
     // 载荷结构非法：计入升级断开计数（与三类解析失败同权——防坏客户端占坑，ticket 12 裁定）；
-    // 不计入全局帧解析失败计数（帧已成功解码——rxMsgs 已 +1，两口径互斥不重复）
+    // 不计入全局帧解析失败计数（帧已成功解码——rxMsgs 已 +1，两口径互斥不重复）；
+    // SYS 事件行（ticket 21：错误码 5 语义的诊断行，与解析失败同级展示）
     ++m_parseFailCount;
+    reportSysLine(ex.what());
     warnLimited(ex.what(), m_parseFailCount);
     kickOnParseFailureThreshold();
+}
+
+// 上报 SYS 系统事件行（解析失败/CRC 错误/载荷结构非法，ticket 21）：
+// 经消息行通道限速分发（与业务行共享限速窗口——坏客户端刷坏帧同样受 100 条/s 有损约束，
+// 不挤爆展示）；事件行字段取失败描述 + 会话注册身份（未注册为空），
+// msgId/seq/Len/hex 恒为空——失败帧无可信字段可报（TCP 组帧失败字节已消费），展示层省略
+void ServerSessionBase::reportSysLine(const std::string& detail) {
+    MessageLineEvent line;
+    line.direction = MessageDirection::Sys;  // 系统事件行（三态之一，ticket 21）
+    line.timestampMs = toolkit::getCurrentMillisecond();  // 事件时刻（服务器毫秒时钟）
+    line.sourceClientId = m_ctx->registry.clientIdOf(m_handle).value_or(std::string());
+    line.detail = detail;
+    m_ctx->stats->onMessageLine(std::move(line));
 }
 
 // 解析失败升级断开：连续失败达阈值 → 断开（三类解析失败与载荷结构异常共用的收尾块，

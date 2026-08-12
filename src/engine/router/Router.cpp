@@ -11,8 +11,10 @@
 #include <utility>  // move
 
 #include "Util/logger.h"  // 日志宏（InfoL / WarnL 等）
+#include "Util/util.h"    // toolkit::getCurrentMillisecond（消息行事件时刻，ticket 21）
 
-#include "router/RuleMatcher.h"     // matchRule（优先级升序首条匹配）
+#include "HexFormat.h"             // truncatePayloadHex（截断 hex，展示行性能有界）
+#include "router/RuleMatcher.h"    // matchRule（优先级升序首条匹配）
 #include "session/ServerSession.h"  // SessionContext（findSession 定位目标会话）+ deliverFrame
 
 namespace nexalink {
@@ -42,20 +44,21 @@ RouteMatch Router::route(uint16_t msgId, uint32_t seq, const std::vector<uint8_t
             const size_t targetCount = deliver(m_cfg.rules[static_cast<size_t>(match.ruleIndex)],
                                                match, msgId, seq, payload, source);
             // 消息行（命中规则）：目标数 + 命中规则序号/优先级（终端展示，限速分发）
-            reportMessageLine(msgId, seq, srcId,
+            reportMessageLine(msgId, seq, payload, srcId,
                               "→ " + std::to_string(targetCount) + " targets [rule#" +
                                   std::to_string(match.ruleIndex) + " p" +
                                   std::to_string(match.priority) + "]");
         } else {
             // 消息行（未命中）：defaultAction 结果即行内容（drop/broadcast/log）
-            reportMessageLine(msgId, seq, srcId, handleDefaultAction(msgId, seq, payload, source));
+            reportMessageLine(msgId, seq, payload, srcId,
+                              handleDefaultAction(msgId, seq, payload, source));
         }
         return match;
     } catch (const std::exception& ex) {
         // 路由内部错误（错误码 7 语义）：丢弃 + WARN + 计数（内存耗尽等资源压力下不断开会话）
         ++m_internalError;
         WarnL << "router internal error, message dropped: " << ex.what();
-        reportMessageLine(msgId, seq, std::nullopt, "drop: internal error");
+        reportMessageLine(msgId, seq, payload, std::nullopt, "drop: internal error");
         return RouteMatch{};
     }
 }
@@ -130,15 +133,22 @@ std::string Router::handleDefaultAction(uint16_t msgId, uint32_t seq,
     return "";  // 不可达（枚举全覆盖，防编译器未穷尽警告）
 }
 
-// 上报消息行：组装 MessageLineEvent 交给统计聚合器（限速放行分发/超限丢弃 + 计数）。
+// 上报消息行：组装 MessageLineEvent（ticket 21 扩展字段——方向/时间戳/Len/截断 hex）
+// 交给统计聚合器（限速放行分发/超限丢弃 + 计数）。
+// 方向恒 RX（业务消息进入路由产生）；hex 引擎侧截断组装（展示行性能有界，GUI 零成本）；
 // srcId 为空（理论不可达——业务消息必有注册来源）时按空串处理，展示层容错
-void Router::reportMessageLine(uint16_t msgId, uint32_t seq, const std::optional<std::string>& srcId,
+void Router::reportMessageLine(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
+                               const std::optional<std::string>& srcId,
                                const std::string& detail) {
     MessageLineEvent line;
+    line.direction = MessageDirection::Rx;  // 路由行恒为接收方向（ticket 21 三态）
+    line.timestampMs = toolkit::getCurrentMillisecond();  // 事件时刻（服务器毫秒时钟，GUI 转本地时间）
     line.msgId = msgId;
     line.seq = seq;
+    line.payloadLen = static_cast<uint32_t>(payload.size());  // 载荷原始长度（Len 列数据源）
     line.sourceClientId = srcId.value_or(std::string());
     line.detail = detail;
+    line.payloadHex = truncatePayloadHex(payload.data(), payload.size());  // 前 64B + 省略标记
     m_ctx->stats->onMessageLine(std::move(line));
 }
 

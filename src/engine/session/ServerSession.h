@@ -183,6 +183,11 @@ protected:
     // 成功一帧清零由 onRecv 路径保证）
     void kickOnParseFailureThreshold();
 
+    // 上报 SYS 系统事件行（ticket 21：解析失败/CRC 错误/载荷结构非法经消息行通道
+    // 接线——原只有 Router 业务消息行；方向 SYS、sourceClientId 取会话注册身份、
+    // hex 为空（失败帧字节不可得，TCP 组帧失败字节已消费——不跨路径造假数据））
+    void reportSysLine(const std::string& detail);
+
     // 广播会话事件（Connected/Registered 用；clientId 经注册表查询，未注册为空）。
     // 注意：断开事件（Disconnected/HeartbeatTimeout）在 onError 内联构造——注册表清理后
     // clientId 已不可查，须先快照，不走本函数（见 onError 实现）

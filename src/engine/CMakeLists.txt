@@ -10,6 +10,7 @@
 add_library(nexalink_engine STATIC
     engine.cpp
     engine.h
+    HexFormat.h
     protocol/FrameCodec.cpp
     protocol/FrameCodec.h
     protocol/FrameAssembler.cpp

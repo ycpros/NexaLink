@@ -59,6 +59,49 @@ public:
         return m_lines.isEmpty() ? nexalink::MessageLineEvent{} : m_lines.first();
     }
 
+    // 按到达顺序取第 index 条消息行（越界返回默认构造；顺序断言用——同 poller 串行处理，
+    // 消息行顺序与发送顺序一致）
+    nexalink::MessageLineEvent lineAt(int index) const {
+        QMutexLocker lock(&m_mutex);
+        return (index >= 0 && index < m_lines.size()) ? m_lines.at(index)
+                                                      : nexalink::MessageLineEvent{};
+    }
+
+    // 指定方向的首条消息行（无则返回默认构造；方向过滤断言用，ticket 21）
+    nexalink::MessageLineEvent firstLineOf(nexalink::MessageDirection dir) const {
+        QMutexLocker lock(&m_mutex);
+        for (const auto& line : m_lines) {
+            if (line.direction == dir) {
+                return line;
+            }
+        }
+        return nexalink::MessageLineEvent{};
+    }
+
+    // 是否已出现指定方向的消息行（waitForDirection 轮询判定）
+    bool hasDirection(nexalink::MessageDirection dir) const {
+        QMutexLocker lock(&m_mutex);
+        for (const auto& line : m_lines) {
+            if (line.direction == dir) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // 等待指定方向消息行出现（轮询，timeoutMs 上限；失败返回 false，ticket 21 SYS 行断言用）
+    bool waitForDirection(nexalink::MessageDirection dir, int timeoutMs = 8000) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            if (hasDirection(dir)) {
+                return true;
+            }
+            QTest::qWait(50);
+        }
+        return hasDirection(dir);
+    }
+
     // 等待快照数量达到 n（轮询，timeoutMs 上限；失败返回 false）
     bool waitForSnapshots(int n, int timeoutMs = 8000) {
         QElapsedTimer t;
@@ -116,6 +159,11 @@ private slots:
     void snapshotRowCarriesClientType();
     // ticket 20 扩展：会话事件携带 clientType（Connected 未注册为未知；断开事件携带注册类型）
     void sessionEventCarriesClientType();
+
+    // ticket 21 扩展：消息行事件携带 direction/timestampMs/Len/截断 hex（+ 省略标记）
+    void messageLineCarriesDirectionTimestampAndTruncatedHex();
+    // ticket 21 扩展：解析失败产生 SYS 事件行（会话层接线，含注册身份与失败描述）
+    void parseFailureProducesSysLine();
 
 private:
     // 默认测试配置（加速版心跳：周期 1s / 阈值 4s；消息行限速可参数化覆盖）

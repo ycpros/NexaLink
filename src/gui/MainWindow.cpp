@@ -24,6 +24,7 @@
 #include "ClientsPage.h"
 #include "EngineBridge.h"
 #include "LogsPage.h"
+#include "MonitorPage.h"
 #include "OverviewPage.h"
 #include "PlaceholderPage.h"
 
@@ -48,11 +49,9 @@ const PageInfo kPages[] = {
     {"服务器配置", ":/icons/settings.svg", "服务器配置", "服务器配置"},
 };
 
-// 占位页交付说明（消息监控/消息路由/服务器配置；内容取自 spec 页面描述——
-// 三页随 21/23/25 填充，占位只说明页面将提供什么，不含未定案细节）
-const char kPlaceholderMessages[] =
-    "实时业务消息 hex 流（方向标签/时间戳/消息 ID/序号/长度/截断报文 + "
-    "过滤/暂停/清空/导出）——随 ticket 21 交付";
+// 占位页交付说明（消息路由/服务器配置；内容取自 spec 页面描述——
+// 两页随 23/25 填充，占位只说明页面将提供什么，不含未定案细节；
+// 消息监控页已随 ticket 21 交付，不再是占位）
 const char kPlaceholderRoutes[] =
     "路由规则表（优先级/消息/来源/目标/状态 + 启用禁用）与路由模型示意——随 ticket 23 交付";
 const char kPlaceholderSettings[] =
@@ -118,6 +117,16 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     // EngineBridge → ClientsPage: 服务器已停止，表格清空（统计生命周期断开即弃）
     connect(m_bridge, &EngineBridge::serverStopped,
             m_clients, &ClientsPage::onServerStopped);
+
+    // EngineBridge → MonitorPage: 消息行（限速放行后），监控终端追加（过滤判定在页内）
+    connect(m_bridge, &EngineBridge::messageLine,
+            m_monitor, &MonitorPage::onMessageLine);
+    // EngineBridge → MonitorPage: 统计快照（1s 一次），「已丢弃 N 条」提示随快照更新
+    connect(m_bridge, &EngineBridge::statsSnapshot,
+            m_monitor, &MonitorPage::onStatsSnapshot);
+    // EngineBridge → MonitorPage: 服务器已停止，丢弃提示隐藏（历史行保留）
+    connect(m_bridge, &EngineBridge::serverStopped,
+            m_monitor, &MonitorPage::onServerStopped);
 
     // EngineBridge → LogsPage: 日志行批量（100ms 聚合），统一日志流追加（过滤/裁剪/暂停滚动）
     connect(m_bridge, &EngineBridge::logLines,
@@ -258,17 +267,17 @@ void MainWindow::setupTopBar() {
     layout->addWidget(m_stopButton);
 }
 
-// 页面堆栈：六页与导航同序（总览/客户端管理/消息监控占位/消息路由占位/系统日志/服务器配置占位）。
-// 占位页（消息监控/消息路由/服务器配置）只呈现导航就位，随 21/23/25 替换为正式页面
+// 页面堆栈：六页与导航同序（总览/客户端管理/消息监控/消息路由占位/系统日志/服务器配置占位）。
+// 占位页（消息路由/服务器配置）只呈现导航就位，随 23/25 替换为正式页面；
+// 消息监控页随 ticket 21 交付（hex 流式终端/过滤/暂停滚动/清空）
 void MainWindow::setupPages() {
     m_pages = new QStackedWidget(this);
     m_overview = new OverviewPage(m_configDir, m_pages);
     m_pages->addWidget(m_overview);
     m_clients = new ClientsPage(m_bridge, m_pages);
     m_pages->addWidget(m_clients);
-    m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/messages.svg"),
-                                           QStringLiteral("消息监控"),
-                                           QString::fromUtf8(kPlaceholderMessages), m_pages));
+    m_monitor = new MonitorPage(m_pages);
+    m_pages->addWidget(m_monitor);
     m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/routes.svg"),
                                            QStringLiteral("消息路由"),
                                            QString::fromUtf8(kPlaceholderRoutes), m_pages));

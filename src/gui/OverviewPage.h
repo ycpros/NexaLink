@@ -24,6 +24,7 @@ class QLabel;
 class QPlainTextEdit;
 
 class ClientsTableModel;
+class MessageTerminal;
 class StatCard;
 class TrafficChart;
 
@@ -89,9 +90,6 @@ private:
     // 口径与 spec 一致）
     double currentParseFailRate(const nexalink::StatsSnapshot& snap) const;
 
-    // 消息名展示（内置名称映射；未知 ID 显示 "0xXXXX" 原始形式，spec：监控显示）
-    static QString formatMessageName(uint16_t msgId);
-
     QString m_configDir;  // 配置目录（实例卡静态字段读取；Engine::start 同源）
 
     // 统计卡（4 张）
@@ -117,7 +115,7 @@ private:
     ClientsTableModel* m_clientsModel = nullptr;  // 最近客户端表模型
     QLabel* m_messageHintLabel = nullptr;  // 消息终端限速提示（启动成功时同步配置阈值）
     QLabel* m_droppedLabel = nullptr;     // 「已丢弃 N 条」提示（超限时可见）
-    QPlainTextEdit* m_messageTerminal = nullptr;  // 实时消息终端
+    MessageTerminal* m_messageTerminal = nullptr;  // 实时消息终端（彩色标签共用组件，ticket 21）
     QPlainTextEdit* m_eventTerminal = nullptr;    // 系统事件区终端
 
     QElapsedTimer m_uptime;               // 运行时长计时（onServerStarted 起算/停止失效）

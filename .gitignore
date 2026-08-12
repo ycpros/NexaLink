@@ -16,3 +16,6 @@ CMakeUserPresets.json
 # 测试与临时文件
 Testing/
 *.log
+
+# 集成测试 QTemporaryDir 残留（进程异常终止时清理失败，防污染仓库根）
+nexalink-stats-test-*/

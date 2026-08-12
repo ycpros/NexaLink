@@ -96,13 +96,33 @@ struct StatsSnapshot {
     std::vector<SessionStatsRow> sessionStats;  // 在线会话统计行（断开即弃，无历史）
 };
 
+// 消息行方向（三态，ticket 21；监控页方向过滤数据源）：
+// RX = 接收——业务消息进入路由产生的行（Router 生产者，恒接收方向）；
+// TX = 发送——投递方向行当前无生产者（消息行定义 = 业务消息摘要一行，投递不产生行），
+//     枚举与过滤下拉保持完整供后续切片接线（界面无数据时诚实显示空）；
+// SYS = 系统——解析失败/CRC 错误/载荷结构非法事件行（会话层生产者，spec：SYS 承载事件行）
+enum class MessageDirection {
+    Rx = 0,  // 接收（Router 业务消息行）
+    Tx = 1,  // 发送（预留：当前无生产者）
+    Sys = 2, // 系统（会话层解析失败/CRC 错误事件行）
+};
+
 // 消息行事件（GUI 实时消息终端数据源；spec：三轨推送③——消息行限速，超限丢弃 + 计数，
-// 计数随统计快照可读）。每条进入路由器的业务消息产生一行（含被丢弃的），限速阈值 server.json 可配
+// 计数随统计快照可读）。每条进入路由器的业务消息产生一行（RX，含被丢弃的），
+// 解析失败/CRC 错误产生系统事件行（SYS）；限速阈值 server.json 可配，两类行共享窗口。
+// 截断报文 hex：载荷前 64B 大写 hex + 省略标记（"..."，展示行性能有界）——
+// 引擎侧组装（truncatePayloadHex，见 HexFormat.h），GUI 展示零成本；
+// SYS 行与空载荷 hex 为空串（失败帧字节不可得——TCP 组帧失败字节已消费，不跨路径造假数据）
 struct MessageLineEvent {
-    uint16_t msgId = 0;          // 消息 ID（十六进制展示，GUI 可经消息名注册表映射）
-    uint32_t seq = 0;            // 帧序号（追踪定位用，原样转发）
-    std::string sourceClientId;  // 来源客户端 ID（业务消息进入路由时必有）
-    std::string detail;          // 结果描述（如 "→ 2 targets [rule#0 p10]" / "drop: unmatched"）
+    MessageDirection direction = MessageDirection::Rx;  // 方向（默认接收：Router 行恒 RX，向后兼容）
+    uint64_t timestampMs = 0;      // 事件时刻（服务器毫秒时钟 getCurrentMillisecond；GUI 转本地时间展示）
+    uint16_t msgId = 0;            // 消息 ID（十六进制展示，GUI 可经消息名注册表映射；SYS 行为 0）
+    uint32_t seq = 0;              // 帧序号（追踪定位用，原样转发；SYS 行为 0）
+    uint32_t payloadLen = 0;       // 载荷原始长度（截断 hex 无法还原长度，监控页 Len 列数据源；SYS 行为 0）
+    std::string sourceClientId;    // 来源客户端 ID（业务消息进入路由时必有；SYS 行取会话注册身份，未注册为空）
+    std::string detail;            // 结果描述（如 "→ 2 targets [rule#0 p10]" / "drop: unmatched" /
+                                   // "magic error, frame dropped"）
+    std::string payloadHex;        // 截断报文 hex（载荷前 64B 大写 + "..." 省略标记；空载荷/SYS 行为空串）
 };
 
 // 日志级别（与 ZLToolKit LogLevel 数值一一对应；引擎公共头不泄漏 ZLToolKit 类型——

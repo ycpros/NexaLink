@@ -444,3 +444,69 @@ void StatsEngineApiIntegrationTest::sessionEventCarriesClientType() {
     QVERIFY(m_events->hasClientType(SessionEventType::Disconnected, QStringLiteral("EVT-UNKNOWN"),
                                     static_cast<uint8_t>(9)));
 }
+
+// ---- ticket 21 扩展：消息行事件携带 direction/timestampMs/Len/截断 hex（+ 省略标记）----
+
+// 小载荷（6B）：完整 hex 无省略标记、Len 原值、方向 RX、时间戳有效；
+// 大载荷（100B）：hex 截断至前 64B（128 字符）+ "..." 省略标记、Len 保持原值（展示行性能有界）
+void StatsEngineApiIntegrationTest::messageLineCarriesDirectionTimestampAndTruncatedHex() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("LINE-HEX", "SIM", ErrorCode::Ok));
+    // 小载荷（6B "abcdef" → hex 616263646566）：完整展示无截断
+    sendBusinessFrame(client, 0x1001, 1, "abcdef");
+    // 大载荷（100B 'A' → hex 41×100）：截断至前 64B + 省略标记
+    sendBusinessFrame(client, 0x1002, 2, std::string(100, 'A'));
+    QTRY_VERIFY_WITH_TIMEOUT(m_stats->lineCount() >= 2, 5000);
+    // 顺序断言：同 poller 串行处理，消息行按发送顺序到达
+    const MessageLineEvent small = m_stats->lineAt(0);
+    const MessageLineEvent big = m_stats->lineAt(1);
+    // 方向：路由行恒为 RX（接收方向）
+    QCOMPARE(static_cast<int>(small.direction), static_cast<int>(MessageDirection::Rx));
+    QCOMPARE(static_cast<int>(big.direction), static_cast<int>(MessageDirection::Rx));
+    // 时间戳：事件时刻（服务器毫秒时钟）有效
+    QVERIFY(small.timestampMs > 0);
+    QVERIFY(big.timestampMs >= small.timestampMs);
+    // 小载荷：完整 hex（6B → 12 字符）+ Len 原值
+    QCOMPARE(QString::fromStdString(small.payloadHex), QStringLiteral("616263646566"));
+    QCOMPARE(static_cast<int>(small.payloadLen), 6);
+    // 大载荷：截断至前 64B（128 字符）+ 省略标记；Len 保持原始长度（截断 hex 不丢长度）
+    const QString hex = QString::fromStdString(big.payloadHex);
+    QCOMPARE(hex.size(), 128 + 3);
+    QVERIFY(hex.startsWith(QStringLiteral("41")));  // 'A' 的 hex，前 64B 即 41 重复
+    QVERIFY(hex.endsWith(QStringLiteral("...")));
+    QCOMPARE(static_cast<int>(big.payloadLen), 100);
+}
+
+// ---- ticket 21 扩展：解析失败产生 SYS 事件行（会话层接线）----
+
+// 已注册客户端发坏帧（非 Magic 字节串）：组帧器计一次魔数错 → SYS 事件行（方向 Sys、
+// 注册身份、失败描述）；事件行 msgId/seq/Len/hex 为空（失败帧无可信字段）；全局解析失败计数 +1
+void StatsEngineApiIntegrationTest::parseFailureProducesSysLine() {
+    QVERIFY(startEngine(defaultServerConfig()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("SYS-A", "SIM", ErrorCode::Ok));
+    // 坏帧：首字节 0x4A('J') ≠ Magic 高字节 0xAA → 计一次魔数错；后续无 Magic 起点
+    //（"JUNK" 中无 AA55 对），组帧器重同步静默丢弃剩余字节（一次失败计一次）
+    const std::vector<uint8_t> junk = {'J', 'U', 'N', 'K'};
+    client.sendFrame(junk);
+    // SYS 事件行：经消息行通道限速放行（direction=Sys）
+    QVERIFY(m_stats->waitForDirection(MessageDirection::Sys, 5000));
+    const MessageLineEvent line = m_stats->firstLineOf(MessageDirection::Sys);
+    // 方向 + 会话注册身份（SYS 行 sourceClientId 取会话注册 ID，监控页过滤定位坏客户端）
+    QCOMPARE(static_cast<int>(line.direction), static_cast<int>(MessageDirection::Sys));
+    QCOMPARE(QString::fromStdString(line.sourceClientId), QStringLiteral("SYS-A"));
+    // 失败描述（帧结构失败分类：魔数错）
+    QVERIFY(QString::fromStdString(line.detail).contains(QStringLiteral("magic")));
+    // 事件行字段：消息 ID/序号/Len/hex 恒为空（失败帧无可信字段，展示层省略）
+    QCOMPARE(static_cast<int>(line.msgId), 0);
+    QCOMPARE(static_cast<int>(line.seq), 0);
+    QCOMPARE(static_cast<int>(line.payloadLen), 0);
+    QVERIFY(line.payloadHex.empty());
+    // 事件时刻有效
+    QVERIFY(line.timestampMs > 0);
+    // 全局解析失败计数 +1（帧级失败口径，快照随行可读）
+    QTRY_VERIFY_WITH_TIMEOUT(m_stats->latest().parseFailures >= 1, 5000);
+}

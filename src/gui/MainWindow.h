@@ -26,6 +26,7 @@ class QStackedWidget;
 class ClientsPage;
 class EngineBridge;
 class LogsPage;
+class MonitorPage;
 class OverviewPage;
 
 // 管理控制台主窗口。
@@ -80,6 +81,7 @@ private:
     QStackedWidget* m_pages = nullptr;   // 页面堆栈（与导航同序，index 一一对应）
     OverviewPage* m_overview = nullptr;  // 总览页（ticket 17 交付主体）
     ClientsPage* m_clients = nullptr;    // 客户端管理页（ticket 18：表格/搜索/过滤/断开）
+    MonitorPage* m_monitor = nullptr;    // 消息监控页（ticket 21：hex 流式终端/过滤/暂停/清空）
     LogsPage* m_logs = nullptr;          // 系统日志页（ticket 18：统一日志流/过滤/搜索）
 
     QLabel* m_pageTitle = nullptr;  // 顶栏页面标题（随导航切换）

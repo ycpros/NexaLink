@@ -19,11 +19,11 @@
 
 #include "config/ConfigPaths.h"  // configFilePath（配置路径平台无关拼接）
 #include "config/ServerConfig.h"  // loadServerConfig（实例卡静态字段读取）
-#include "protocol/MessageRegistry.h"  // lookupMessageName（消息名映射）
 
 #include "ClientsTableModel.h"
 #include "EngineBridge.h"
 #include "Format.h"
+#include "MessageTerminal.h"
 #include "StatCard.h"
 #include "TrafficChart.h"
 
@@ -144,7 +144,8 @@ QGroupBox* OverviewPage::buildClientsCard() {
     return group;
 }
 
-// 实时消息终端：标题行（限速说明 + 「已丢弃 N 条」警示）+ QPlainTextEdit（行数上限）
+// 实时消息终端：标题行（限速说明 + 「已丢弃 N 条」警示）+ 彩色标签终端组件
+//（ticket 21：RX/TX/SYS 三色标签共用组件，总览页与消息监控页共用）
 QGroupBox* OverviewPage::buildMessageTerminal() {
     auto* group = new QGroupBox(QStringLiteral("实时消息"), this);
     auto* layout = new QVBoxLayout(group);
@@ -164,12 +165,9 @@ QGroupBox* OverviewPage::buildMessageTerminal() {
     hintRow->addWidget(m_droppedLabel);
     layout->addLayout(hintRow);
 
-    m_messageTerminal = new QPlainTextEdit(group);
-    m_messageTerminal->setReadOnly(true);
-    // 行数上限：超限自动删旧行（research 3.3：setMaximumBlockCount + appendPlainText
-    // 组合为高效日志查看器；防内存无限增长）
+    m_messageTerminal = new MessageTerminal(group);
+    // 行数上限：超限自动删旧行（组件内置裁剪；防内存无限增长）
     m_messageTerminal->setMaximumBlockCount(1000);
-    m_messageTerminal->setPlaceholderText(QStringLiteral("路由消息行将显示在此"));
     layout->addWidget(m_messageTerminal);
     return group;
 }
@@ -180,6 +178,8 @@ QGroupBox* OverviewPage::buildEventArea() {
     auto* layout = new QVBoxLayout(group);
     layout->setContentsMargins(8, 8, 8, 8);
     m_eventTerminal = new QPlainTextEdit(group);
+    // accessibleName：与消息终端区分（UIA/无障碍定位，ticket 18 先例）
+    m_eventTerminal->setAccessibleName(QStringLiteral("系统事件终端"));
     m_eventTerminal->setReadOnly(true);
     m_eventTerminal->setMaximumBlockCount(500);
     m_eventTerminal->setPlaceholderText(QStringLiteral("会话事件（连接/断开/心跳超时）将显示在此"));
@@ -259,13 +259,12 @@ void OverviewPage::onSessionEvent(const nexalink::SessionEvent& ev) {
     m_eventTerminal->appendPlainText(line);
 }
 
-// 消息行（限速放行）：终端追加（时间戳 + 消息 ID 与名称 + 来源客户端 + 结果描述）
+// 消息行（限速放行）：彩色标签终端追加（ticket 21 共用组件——方向标签三色 +
+// 事件时间戳（引擎服务器时钟）+ 共用正文格式：Msg 名/Seq/Len/src/截断 hex/结果描述）
 void OverviewPage::onMessageLine(const nexalink::MessageLineEvent& line) {
-    m_messageTerminal->appendPlainText(
-        QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss.zzz")) +
-        QStringLiteral("  ") + formatMessageName(line.msgId) + QStringLiteral("  ") +
-        QString::fromStdString(line.sourceClientId) + QStringLiteral("  ") +
-        QString::fromStdString(line.detail));
+    m_messageTerminal->appendLine(line.direction,
+                                  nexalink_gui::formatMessageTime(line.timestampMs),
+                                  nexalink_gui::formatMessageLineBody(line));
 }
 
 // 服务器启动成功：运行时长起算 + 实例卡静态字段读取 + 数据窗口重置（重启生效）
@@ -366,14 +365,3 @@ double OverviewPage::currentParseFailRate(const nexalink::StatsSnapshot& snap) c
     return static_cast<double>(failDelta) / static_cast<double>(total);
 }
 
-// 消息名展示：内置名称映射（控制 + 业务示例，MessageRegistry 单一来源）；
-// 未知 ID（用户自定义区等）显示 "0xXXXX" 原始形式（spec：监控显示）
-QString OverviewPage::formatMessageName(uint16_t msgId) {
-    const auto name = nexalink::lookupMessageName(msgId);
-    if (name) {
-        return QStringLiteral("0x%1 %2")
-            .arg(msgId, 4, 16, QLatin1Char('0'))
-            .arg(QString::fromUtf8(name->data(), static_cast<int>(name->size())));
-    }
-    return QStringLiteral("0x%1").arg(msgId, 4, 16, QLatin1Char('0'));
-}

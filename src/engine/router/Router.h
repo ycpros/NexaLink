@@ -75,9 +75,11 @@ private:
     // 全部已注册会话展开（defaultAction=broadcast 用）：查注册表 → 排除来源会话
     void expandAllExcept(SessionHandle source, std::unordered_set<SessionHandle>& out) const;
     // 上报消息行（ticket 14 三轨推送③）：每条业务消息一行，经统计聚合器限速分发
-    //（超限丢弃 + 计数，快照「已丢弃 N 条」随行可读）
-    void reportMessageLine(uint16_t msgId, uint32_t seq, const std::optional<std::string>& srcId,
-                           const std::string& detail);
+    //（超限丢弃 + 计数，快照「已丢弃 N 条」随行可读）。
+    // payload: 帧载荷（ticket 21：截断 hex 与 Len 列数据源——hex 引擎侧组装，
+    // 展示行性能有界；方向恒 RX——业务消息进入路由产生）
+    void reportMessageLine(uint16_t msgId, uint32_t seq, const std::vector<uint8_t>& payload,
+                           const std::optional<std::string>& srcId, const std::string& detail);
 
     SessionContext* m_ctx;  // 会话共享上下文（非拥有；start 创建 stop 释放，Router 生命周期内恒有效）
     RouteConfig m_cfg;      // 路由配置（规则表已排序；构造后只读）
