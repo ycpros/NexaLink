@@ -5,7 +5,7 @@
 #   integration/  集成测试（test 进程内起真 TCP/UDP 服务器全流程）
 # main 唯一性：QTEST_MAIN 每进程仅限一个，测试类统一在 unit/TestMain.cpp 注册聚合运行；
 # 新增测试类 = 新增 .h/.cpp 对（类声明入 .h）+ TestMain.cpp 注册一行。
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Test Network)
 
 set(CMAKE_AUTOMOC ON)
 
@@ -17,10 +17,15 @@ file(GLOB TEST_SOURCES CONFIGURE_DEPENDS
 
 add_executable(nexalink_tests ${TEST_SOURCES})
 
+# 测试根目录入 include 路径：unit/TestMain.cpp 跨目录引用 integration/ 测试类头
+target_include_directories(nexalink_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Qt6::Network：集成测试的真实 TCP/UDP 测试客户端（spec：好测试用真实 socket 连接引擎）
 target_link_libraries(nexalink_tests PRIVATE
     nexalink_engine
     Qt6::Core
     Qt6::Test
+    Qt6::Network
 )
 
 # /W4（不开 /WX）：统一经 cmake/Warnings.cmake

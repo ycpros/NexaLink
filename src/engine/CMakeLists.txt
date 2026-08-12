@@ -3,9 +3,9 @@
 # 目录规划（ticket 08）——各子目录由后续切片填充，当前以 .gitkeep 保留结构：
 #   protocol/  帧编解码、FrameAssembler、控制消息
 #   session/   ServerSession/UdpSession（ZLToolKit 子类）
-#   router/    规则匹配、目标展开、投递
-#   stats/     计数器、处理延迟、1s 快照
-#   config/    三份 JSON 加载与校验（nlohmann/json）
+#   router/    规则匹配、目标展开、投递（ticket 13）
+#   stats/     计数器、处理延迟、1s 快照（ticket 14）
+#   config/    三份 JSON 加载与校验（nlohmann/json；server.json 会话字段已接入，其余随 ticket 15）
 add_library(nexalink_engine STATIC
     engine.cpp
     engine.h
@@ -21,6 +21,10 @@ add_library(nexalink_engine STATIC
     protocol/ControlMessages.h
     session/SessionRegistry.cpp
     session/SessionRegistry.h
+    session/ServerSession.cpp
+    session/ServerSession.h
+    config/ServerConfig.cpp
+    config/ServerConfig.h
 )
 
 # 公共头路径：下游 include <engine.h> / <protocol/...> 等

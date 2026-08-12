@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,7 +42,8 @@ struct RegistrationResult {
 // 身份模型：未注册会话只允许控制消息（业务/用户区消息 → 错误码 6，保留 ID → 错误码 5）；
 // 注册校验（帧版本 → 错误码 1、ID 字符集/长度 → 错误码 2、分组存在性 → 错误码 3）通过后锁定身份；
 // 单 ID 单会话：同 ID 重复注册踢旧会话（后到者胜），旧会话身份立即失效，连接断开由会话层 shutdown。
-// 线程安全：非线程安全——须在所属 poller 线程内访问（spec：引擎状态只在 poller 线程变更，无锁）。
+// 线程安全：内部互斥锁保护——多 poller 线程（spec：workerThreads 可配）的会话注册/断开/查询并发访问。
+// 锁粒度：单次 map 操作（O(1)），临界区不调用外部回调；clientIdOf 返回拷贝，调用方无锁外悬垂风险。
 class SessionRegistry {
 public:
     // 构造。validGroups: 合法分组名集合（routes.json 组列表，ticket 15 配置层注入；
@@ -63,10 +65,11 @@ public:
     // 控制消息与已注册会话的业务消息 → nullopt（可处理，路由层随后裁决）。
     std::optional<ErrorCode> rejectReason(SessionHandle session, uint16_t msgId) const;
 
-    // 查询会话已注册的客户端 ID（未注册返回 nullopt）
-    std::optional<std::string_view> clientIdOf(SessionHandle session) const;
+    // 查询会话已注册的客户端 ID（未注册返回 nullopt）。
+    // 返回值是拷贝（字符串 ≤32B），锁内取数锁外使用安全。
+    std::optional<std::string> clientIdOf(SessionHandle session) const;
 
-    // 按客户端 ID 定位会话（路由层目标解析用；不存在返回 nullopt）
+    // 按客户端 ID 定位会话（引擎断开会话/路由层目标解析用；不存在返回 nullopt）
     std::optional<SessionHandle> findClient(const std::string& clientId) const;
 
     // 断开清理：移除会话的注册身份（TCP 断开回调 / UDP 超时回收时调用）。
@@ -88,6 +91,7 @@ private:
         uint8_t clientType;      // 注册时锁定的客户端类型（原值保留，未知值容忍）
     };
 
+    mutable std::mutex m_mutex;                  // 保护以下两个表（多 poller 线程并发访问，ticket 12 起）
     std::unordered_map<std::string, Entry> m_byClientId;          // ClientId → 注册条目（单 ID 单会话）
     std::unordered_map<SessionHandle, std::string> m_byHandle;    // 会话句柄 → ClientId（反向索引）
     std::unordered_set<std::string> m_validGroups;                // 合法分组名集合（构造注入，注册校验用）

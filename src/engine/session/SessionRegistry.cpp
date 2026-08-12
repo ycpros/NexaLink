@@ -22,6 +22,7 @@ RegistrationResult SessionRegistry::registerSession(SessionHandle session, const
     result.serverVersion = kFrameProtocolVersion;
     result.serverTsMs = nowMs;
 
+    // 版本/ID/分组校验只读 m_validGroups，与身份表无关：先于加锁执行，缩短临界区
     // 步骤 1：帧版本不符 → 错误码 1（spec：注册请求回错误码 1 不硬断，客户端可升级后重试；
     // 身份不锁定、不踢任何会话——连接不中断由「不抛异常 + 状态不变」保证）
     if (frameVer != kFrameProtocolVersion) {
@@ -38,6 +39,8 @@ RegistrationResult SessionRegistry::registerSession(SessionHandle session, const
         result.errorCode = ErrorCode::GroupNotFound;
         return result;
     }
+    // 以下身份表变更全程持锁（跨线程并发注册/断开安全，ticket 12：多 poller 会话层）
+    std::lock_guard<std::mutex> lock(m_mutex);
     // 步骤 4：同 ID 已被其他会话持有 → 踢旧（单 ID 单会话，后到者胜）。
     // 旧会话身份立即移除（其后续业务消息按未注册拒绝）；连接断开由会话层 shutdown（spec：踢 TCP 用 shutdown）
     const auto existing = m_byClientId.find(clientId);
@@ -65,6 +68,7 @@ RegistrationResult SessionRegistry::registerSession(SessionHandle session, const
 
 // 判定消息处理资格：控制消息一律放行；保留 ID 按格式错误；业务/用户区消息须已注册（错误码 6）
 std::optional<ErrorCode> SessionRegistry::rejectReason(SessionHandle session, uint16_t msgId) const {
+    // 保留 ID 与控制消息的判定与身份表无关，先短路避免加锁（业务/用户区才查注册状态）
     switch (classifyMessage(msgId)) {
     case MessageClass::Control:
         // 控制消息：未注册会话也允许收发（spec：未注册仅收发控制消息）
@@ -74,26 +78,29 @@ std::optional<ErrorCode> SessionRegistry::rejectReason(SessionHandle session, ui
         return ErrorCode::BadMessageFormat;
     case MessageClass::Business:
     case MessageClass::UserDefined:
-        // 业务/用户区消息：须已注册（spec：未注册会话的业务消息丢弃 + 计数 + 回错误码 6，不断开）
-        if (m_byHandle.find(session) != m_byHandle.end()) {
-            return std::nullopt;
-        }
-        return ErrorCode::NotRegistered;
+        break;
     }
-    return std::nullopt;  // 不可达（MessageClass 枚举全覆盖，防编译器未穷尽警告）
+    // 业务/用户区消息：须已注册（spec：未注册会话的业务消息丢弃 + 计数 + 回错误码 6，不断开）
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_byHandle.find(session) != m_byHandle.end()) {
+        return std::nullopt;
+    }
+    return ErrorCode::NotRegistered;
 }
 
-// 查询已注册 ClientId；视图指向注册表内部字符串，调用方须在访问期间不修改注册表
-std::optional<std::string_view> SessionRegistry::clientIdOf(SessionHandle session) const {
+// 查询已注册 ClientId；返回拷贝（锁内取数锁外使用安全，跨线程注册/断开不会造成悬垂视图）
+std::optional<std::string> SessionRegistry::clientIdOf(SessionHandle session) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_byHandle.find(session);
     if (it == m_byHandle.end()) {
         return std::nullopt;
     }
-    return std::string_view(it->second);
+    return it->second;
 }
 
-// 按 ClientId 定位会话句柄（路由层目标展开用；不存在返回 nullopt）
+// 按 ClientId 定位会话句柄（引擎断开会话/路由层目标展开用；不存在返回 nullopt）
 std::optional<SessionHandle> SessionRegistry::findClient(const std::string& clientId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_byClientId.find(clientId);
     if (it == m_byClientId.end()) {
         return std::nullopt;
@@ -103,6 +110,7 @@ std::optional<SessionHandle> SessionRegistry::findClient(const std::string& clie
 
 // 断开清理：仅移除「本句柄仍持有」的条目——被踢旧会话断开时 ID 已归顶替者，不得误删（单 ID 单会话）
 void SessionRegistry::removeSession(SessionHandle session) {
+    std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_byHandle.find(session);
     if (it == m_byHandle.end()) {
         return;
@@ -117,6 +125,7 @@ void SessionRegistry::removeSession(SessionHandle session) {
 
 // 在线已注册会话数（注册表条目数，与 m_byHandle 恒等——条目成对维护）
 size_t SessionRegistry::registeredCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_byClientId.size();
 }
 

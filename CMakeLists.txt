@@ -11,8 +11,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# MSVC 动态运行时（/MD）：与 Qt 官方 MSVC 构建一致（spec：/MD 动态运行时）
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+# MSVC 动态运行时：Release 用 /MD、Debug 用 /MDd——与 Qt 官方 MSVC 构建的 CRT 选择一致。
+# 关键约束：跨 DLL 边界传递 std::string（如 QString::toStdString() 由 Qt DLL 内部构造返回）
+# 时，调用方与 Qt DLL 的 CRT/STL（_ITERATOR_DEBUG_LEVEL）必须匹配，否则 Debug 下数据损坏
+#（ticket 12 集成测试定位：Debug 构建曾因 /MD + Qt Debug DLL 混合导致 toStdString 返回空并崩溃）。
+# 经 generator expression 按配置求值（VS2022 多配置生成器同样适用）。
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 # 源码按 UTF-8 解析（跨平台纪律：源码文件一律 UTF-8）。
 # MSVC 默认按系统代码页（中文系统 936/GBK）解析无 BOM 的 UTF-8 源码，中文注释会乱码甚至破坏解析。
