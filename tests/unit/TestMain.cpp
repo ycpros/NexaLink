@@ -26,6 +26,7 @@
 #include "integration/RoutingIntegrationTest.h"
 #include "integration/SessionLayerIntegrationTest.h"
 #include "integration/StatsEngineApiIntegrationTest.h"
+#include "integration/TxCliIntegrationTest.h"
 
 int main(int argc, char* argv[]) {
     // 事件循环实例：集成测试（QTcpSocket 等）必需；单元测试（纯逻辑）不受影响
@@ -44,6 +45,7 @@ int main(int argc, char* argv[]) {
     RoutingIntegrationTest routingTest;     // 路由层集成测试：多客户端按规则路由全场景（ticket 13）
     StatsEngineApiIntegrationTest statsTest;  // 统计与引擎公共 API 集成测试（ticket 14 验收）
     ConfigurationIntegrationTest configTest;  // 配置体系集成测试：示例配置开箱即跑（ticket 15 验收）
+    TxCliIntegrationTest txCliTest;           // tx_cli 端到端集成测试：工具进程全链路（ticket 16 验收）
     status |= QTest::qExec(&scaffoldTest, argc, argv);
     status |= QTest::qExec(&protocolTest, argc, argv);
     status |= QTest::qExec(&controlTest, argc, argv);
@@ -57,10 +59,12 @@ int main(int argc, char* argv[]) {
     status |= QTest::qExec(&routingTest, argc, argv);
     status |= QTest::qExec(&statsTest, argc, argv);
     status |= QTest::qExec(&configTest, argc, argv);
+    status |= QTest::qExec(&txCliTest, argc, argv);
     // 显式释放日志资源（writer 线程 + 挂载的 channels）：全局单例的静态析构顺序与 Qt
     // 清理顺序不可控，先于 main 返回完成 ZLToolKit Logger 的全部清理，避免退出阶段竞态
     toolkit::Logger::Instance().setWriter(nullptr);
     toolkit::Logger::Instance().del("TestLogCollector");
+    toolkit::Logger::Instance().del("TestLogCollectorTxCli");
     toolkit::Logger::Instance().del("ConsoleChannel");
     return status;
 }
