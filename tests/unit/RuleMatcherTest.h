@@ -27,10 +27,13 @@ private slots:
     void controlMsgIdInRuleFails();       // 控制区/保留 ID 出现在规则 → 报错且错误信息含规则位置
     void invalidSrcFails();               // src 非法格式 → 报错
     void invalidTargetsFails();           // targets 空数组 / 元素指向不存在组（非法格式）→ 报错
+    void enabledParsedAndDefaulted();     // enabled 可选字段：缺省 true / false 解析 / 类型错报错
+    void disabledRuleWithControlMsgIdFails();  // 禁用规则含控制区 ID 仍启动校验报错（防禁用规避）
     // ---- 规则匹配（优先级升序首条命中）----
     void priorityAscendingFirstMatch();   // 同消息多规则：只执行优先级最小者
     void msgIdExactAndWildcard();         // 具体十六进制 / "*" 通配（含用户区）/ 不匹配
     void controlReservedNeverMatch();     // 控制区/保留 ID 硬性豁免，永不进路由
     void sourceThreeStates();             // 来源：客户端 ID 精确 / 组名 / ANY（空与 "*"）/ 不匹配
     void matchResultObservable();         // 命中结果携带 priority + 规则序号（可观测）
+    void disabledRuleSkippedInMatch();    // 禁用规则跳过匹配：落到后续规则或 defaultAction
 };

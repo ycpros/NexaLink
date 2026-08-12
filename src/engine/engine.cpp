@@ -70,6 +70,8 @@ struct Engine::Impl {
     std::shared_ptr<SessionContext> ctx;           // 会话共享上下文（start 创建 / stop 释放）
     std::shared_ptr<EventDispatcher> dispatcher;   // 会话事件分发（订阅跨 start/stop 存活）
     std::shared_ptr<StatsAggregator> stats;        // 统计聚合器（跨 start/stop 存活；start 注入上下文）
+    std::optional<RouteConfig> routeCfg;           // 路由配置快照（start 赋值 / stop 复位；
+                                                   // routeConfig() 查询数据源——GUI 路由页展示）
     toolkit::TcpServer::Ptr tcpServer;             // TCP 监听服务器（start 创建 / stop 释放）
     toolkit::UdpServer::Ptr udpServer;             // UDP 监听服务器（start 创建 / stop 释放）
     toolkit::EventPoller::DelayTask::Ptr statsTimer;  // 统计快照定时任务（1s 循环；start 创建 / stop 取消）
@@ -135,7 +137,7 @@ bool Engine::start(const std::string& configDir) {
         return false;
     }
     // 步骤 2：加载并校验 routes.json（组列表注册校验数据源 + defaultAction/rules 路由配置；
-    // 控制区 ID 出现在规则 / 规则结构非法 → fail-fast，错误含规则位置，ticket 13）
+    // 控制区 ID 出现在规则（含禁用规则）/ 规则结构非法 → fail-fast，错误含规则位置，ticket 13/23）
     RouteConfig routeCfg;
     if (const auto err = loadRoutesConfig(configFilePath(dir, "routes.json"), routeCfg)) {
         impl.lastError = {StartErrorKind::Config, formatConfigError("routes.json", *err)};
@@ -227,6 +229,11 @@ bool Engine::start(const std::string& configDir) {
                 return 100;  // 续期：100ms 聚合窗口（批量分发，日志页刷新 ~10Hz 合并）
             });
     }
+    // 步骤 8.25：路由配置快照（引擎侧查询数据源——GUI 消息路由页在 serverStarted 后经
+    // routeConfig() 拉取）。赋值置于全部启动步骤成功之后：任何失败路径（配置校验/端口
+    // 监听）不残留快照，「未启动返回 nullopt」语义严格成立（code review 裁定）；
+    // 快照拷贝独立于上下文持有（context 构建后即 move 走规则表，快照不受影响）
+    impl.routeCfg = routeCfg;
     impl.running = true;
     impl.lastError = {};
     InfoL << "NexaLink server listening on tcp " << cfg.listenAddr << ":" << cfg.tcpPort
@@ -270,6 +277,9 @@ void Engine::stop() {
     });
     // 步骤 3.5：统计聚合器脱离上下文（取消竞态防御：迟到的 tick 直接早退，不再触碰上下文）
     impl.stats->detachContext();
+    // 步骤 3.75：路由配置快照复位（生命周期 = 运行期——stop 后 routeConfig() 返回 nullopt，
+    // GUI 路由页随之清空，与统计断开即弃同哲学）
+    impl.routeCfg.reset();
     // 步骤 4：清空上下文（注册表/会话表；延迟删除中的 UDP 会话仍持 ctx 引用，引用计数兜底释放）
     impl.ctx.reset();
     impl.lastError = {};
@@ -331,6 +341,12 @@ void Engine::clearLogLineCallbacks() {
 bool Engine::isRecordingEnabled() const {
     const auto ctx = m_impl->ctx;
     return ctx != nullptr && ctx->recorder->enabled();
+}
+
+// 路由配置快照：引擎未启动返回 nullopt（配置随 start 加载、stop 复位——生命周期 = 运行期）；
+// 快照为 routeCfg 拷贝（start 时保存的解析结果，规则表已排序），GUI 路由页展示的单一数据源
+std::optional<RouteConfig> Engine::routeConfig() const {
+    return m_impl->routeCfg;
 }
 
 // 报文记录导出：未启动/无订阅 → 空快照回调；否则锁内拷贝过滤快照后在调用线程同步回调

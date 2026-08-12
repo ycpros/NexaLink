@@ -20,7 +20,9 @@
 #include <QObject>
 #include <QString>
 
-#include "engine.h"  // nexalink::Engine / SessionEvent / StatsSnapshot / MessageLineEvent / StartError
+#include <optional>  // routeConfig 返回类型（nullopt = 未启动）
+
+#include "engine.h"  // nexalink::Engine / SessionEvent / StatsSnapshot / MessageLineEvent / StartError / RouteConfig
 
 #include "QtMetaTypes.h"  // 引擎事件负载元类型声明（Q_DECLARE_METATYPE 单一来源，见该头注释）
 
@@ -57,6 +59,12 @@ public:
     // 报文记录开关当前状态（引擎侧查询——导出提示「报文记录未开启」数据源；
     // 未启动返回 false：缓冲恒空，提示未开启比「无匹配」更诚实）
     bool isRecordingEnabled() const;
+
+    // 路由配置快照（运行期 routes.json 解析结果；消息路由页数据源——serverStarted 后拉取，
+    // 页面只读展示；未启动返回 nullopt——配置生命周期 = 运行期，停止后无配置可展示。
+    // 引擎侧查询而非重读磁盘（同 isRecordingEnabled 哲学——避免运行期配置改动与
+    // 引擎实际状态分叉，引擎即权威）
+    std::optional<nexalink::RouteConfig> routeConfig() const;
 
     // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录；页面启动成功读 server.json 的路径来源）
     QString configDir() const { return m_configDir; }

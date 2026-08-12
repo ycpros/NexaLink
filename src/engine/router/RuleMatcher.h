@@ -35,6 +35,8 @@ struct RouteRule {
     std::optional<uint16_t> msgId;   // 消息 ID（nullopt = 通配 "*"，匹配全部业务区/用户区消息）
     std::optional<std::string> src;  // 来源（nullopt 或 "*" = ANY；否则先按客户端 ID 精确、后按组名匹配）
     std::vector<std::string> targets;  // 目标列表（客户端 ID / 组名 / "ALL" 混写；组名须在组列表）
+    bool enabled = true;             // 启用状态（schema 可选字段，缺省 true 兼容现有 routes.json；
+                                     // false = 跳过匹配但仍参与启动校验——防禁用规避控制区 ID 校验）
 };
 
 // 路由配置（routes.json 解析结果；groups 是注册校验与路由目标展开共用的数据源，spec）
@@ -57,14 +59,17 @@ struct RouteMatch {
 // 校验范围（ticket 13 验收）：顶层 groups（必填字符串数组，元素为合法 ID 格式且非保留字 "ALL"）/
 // defaultAction（可选，缺省 drop，值 ∈ drop|broadcast|log）/ rules（可选数组，缺省空；
 // 每行 priority 必填整数、msgId 必填（"*" 或 0x 前缀十六进制；保留/控制区 ID 报错且错误信息含规则位置）、
-// src 可选（合法 ID 格式或 "*"）、targets 必填非空数组（元素 = ALL | 组名 | 合法客户端 ID 格式））。
+// src 可选（合法 ID 格式或 "*"）、targets 必填非空数组（元素 = ALL | 组名 | 合法客户端 ID 格式）、
+// enabled 可选布尔（缺省 true，ticket 23）——全部字段校验不因 enabled=false 豁免（防禁用规避校验）。
 std::optional<ConfigFieldError> loadRoutesConfig(const std::string& path, RouteConfig& out);
 
 // 规则匹配（纯逻辑，spec 单元 seam：RuleMatcher）。
 // msgId: 帧消息 ID；srcClientId/srcGroup: 来源会话的注册身份（客户端 ID 与分组）。
 // 匹配语义（spec：优先级升序首条命中，一个消息一个确定结果）：控制区/保留 ID 硬性豁免（永不匹配）；
 // 消息 ID 具体十六进制或全通配 "*"（匹配全部业务区/用户区消息）；来源三态——
-// 空或 "*" = ANY，否则先按客户端 ID 精确、后按组名（组全部成员）；未命中返回 matched=false。
+// 空或 "*" = ANY，否则先按客户端 ID 精确、后按组名（组全部成员）；
+// 禁用规则（enabled=false）跳过匹配——视为不在规则表中，消息落到后续规则或 defaultAction；
+// 未命中返回 matched=false。
 RouteMatch matchRule(const RouteConfig& cfg, uint16_t msgId,
                      const std::optional<std::string>& srcClientId,
                      const std::optional<std::string>& srcGroup);

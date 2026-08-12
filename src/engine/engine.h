@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "router/RuleMatcher.h"  // RouteConfig（routeConfig 查询返回类型——GUI 路由页数据源）
+
 namespace nexalink {
 
 // 引擎库版本号（语义化版本 x.y.z）：构建产物标识与日志头使用；
@@ -266,6 +268,14 @@ public:
     // 而非重读磁盘 server.json，避免运行期配置改动与引擎实际状态分叉；未启动返回 false——
     // 引擎未运行时缓冲恒空，提示未开启比「无匹配」更诚实）
     bool isRecordingEnabled() const;
+
+    // 路由配置快照（运行期 routes.json 解析结果；GUI 消息路由页数据源——规则表展示与
+    // 启用状态判定。引擎侧查询而非重读磁盘（同 isRecordingEnabled 哲学——避免运行期
+    // 配置改动与引擎实际状态分叉，且保存写回后重启生效的语义下引擎即权威）；
+    // 未启动返回 nullopt——配置随 start 加载、stop 释放，生命周期 = 运行期（与统计同哲学）。
+    // 线程安全：返回快照拷贝（start 时保存的解析结果副本）；routeCfg 读写由 start/stop
+    // 单线程调用方保护（同 kickClient），查询线程可安全持有拷贝
+    std::optional<RouteConfig> routeConfig() const;
 
     // 最近一次 start 的失败详情（start 返回 false 后读取；成功后重置为 None）
     const StartError& lastStartError() const;

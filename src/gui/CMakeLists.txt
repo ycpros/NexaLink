@@ -11,7 +11,8 @@ set(CMAKE_AUTORCC ON)
 # ClientsTableModel / Theme 暗色主题 / resources.qrc 图标——AUTORCC 编译资源）；
 # ticket 18 新增（ClientsPage 客户端管理页 / ClientsPageModel 表格模型与过滤代理 / LogsPage 系统日志页）；
 # ticket 20 新增（PlaceholderPage 占位页——消息路由/服务器配置两页占位）；
-# ticket 21 新增（MessageTerminal 彩色标签终端共用组件 / MonitorPage 消息监控页）
+# ticket 21 新增（MessageTerminal 彩色标签终端共用组件 / MonitorPage 消息监控页）；
+# ticket 23 新增（RoutesPage 消息路由页 / RoutesTableModel 规则表模型——只读五列 + 禁用行标灰）
 add_executable(nexalink_gui WIN32
     main.cpp
     MainWindow.cpp
@@ -32,6 +33,10 @@ add_executable(nexalink_gui WIN32
     MonitorPage.h
     MessageTerminal.cpp
     MessageTerminal.h
+    RoutesPage.cpp
+    RoutesPage.h
+    RoutesTableModel.cpp
+    RoutesTableModel.h
     StatCard.cpp
     StatCard.h
     TrafficChart.cpp

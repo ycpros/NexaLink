@@ -55,7 +55,9 @@ static bool parseMsgId(const std::string& s, std::optional<uint16_t>& out) {
 }
 
 // 解析并校验一条规则（下标 index 用于错误定位；groups 供 targets 组名判定）。
-// 校验顺序：priority → msgId → src → targets，返回首个错误（fail-fast）
+// 校验顺序：priority → msgId → src → targets → enabled，返回首个错误（fail-fast）；
+// enabled 的校验放在最后（缺省 true 不阻断既有字段校验）——全部字段校验
+// 不因 enabled=false 豁免（ticket 23：防禁用规避控制区 ID 校验）
 static std::optional<ConfigFieldError> parseRule(const nlohmann::json& r, size_t index,
                                                  const std::unordered_set<std::string>& groups,
                                                  RouteRule& out) {
@@ -138,6 +140,15 @@ static std::optional<ConfigFieldError> parseRule(const nlohmann::json& r, size_t
                                     "取值范围错误：目标不在组列表且不是合法客户端 ID（[A-Za-z0-9_-] 1–32）/ALL"};
         }
         out.targets.push_back(ts);
+    }
+    // 步骤 5：enabled 可选布尔（缺省 true——ticket 23 schema 可选字段，兼容现有 routes.json。
+    // 非布尔类型为配置错误 fail-fast；禁用只影响匹配（跳过），不影响本规则其余字段校验——
+    // 步骤 1–4 已在本步之前执行完毕，enabled=false 的规则同样经受控制区 ID 等全部校验）
+    if (r.contains("enabled")) {
+        if (!r["enabled"].is_boolean()) {
+            return ConfigFieldError{path + ".enabled", "类型错误：应为布尔值 true/false"};
+        }
+        out.enabled = r["enabled"].get<bool>();
     }
     return std::nullopt;
 }
@@ -228,6 +239,11 @@ RouteMatch matchRule(const RouteConfig& cfg, uint16_t msgId,
     // 优先级升序首条命中：一个消息一个确定结果（spec：按优先级取第一条匹配，仅执行该规则）
     for (size_t i = 0; i < cfg.rules.size(); ++i) {
         const RouteRule& rule = cfg.rules[i];
+        // 禁用规则跳过匹配（enabled=false 视为不在规则表中——消息落到后续规则或
+        // defaultAction；ticket 23：启用禁用的运维语义，禁用不影响启动校验）
+        if (!rule.enabled) {
+            continue;
+        }
         // 消息 ID：具体值相等或通配 "*"（nullopt）
         if (rule.msgId.has_value() && *rule.msgId != msgId) {
             continue;

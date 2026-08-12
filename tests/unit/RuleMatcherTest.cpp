@@ -195,6 +195,54 @@ void RuleMatcherTest::controlMsgIdInRuleFails() {
     expectLoadError(dir, twoRules, QStringLiteral("rules[1]"));
 }
 
+// enabled 可选布尔字段（ticket 23 schema）：缺省 true——兼容现有 routes.json（无 enabled 字段）；
+// enabled=false / true 显式解析；非布尔类型 → 报错（fail-fast）
+void RuleMatcherTest::enabledParsedAndDefaulted() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    RouteConfig cfg;
+    std::optional<ConfigFieldError> err;
+    // 缺省（现有 routes.json 格式无 enabled 字段）：解析为 true——兼容既有配置文件
+    QVERIFY(loadRoutes(dir, QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"]}]})"), cfg, err));
+    QVERIFY(cfg.rules[0].enabled);
+    // enabled=false 显式解析（禁用规则）
+    QVERIFY(loadRoutes(dir, QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"], "enabled": false}]})"), cfg, err));
+    QVERIFY(!cfg.rules[0].enabled);
+    // enabled=true 显式解析（与缺省等价，显式表达启用）
+    QVERIFY(loadRoutes(dir, QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"], "enabled": true}]})"), cfg, err));
+    QVERIFY(cfg.rules[0].enabled);
+    // 类型错（字符串 / 数字）→ 报错，错误路径含规则序号
+    expectLoadError(dir, QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"], "enabled": "yes"}]})"),
+                    QStringLiteral("rules[0].enabled"));
+    expectLoadError(dir, QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"], "enabled": 1}]})"),
+                    QStringLiteral("rules[0].enabled"));
+}
+
+// 禁用规则含控制区 ID：仍启动校验报错（ticket 23：禁用规则仍参与启动校验——
+// enabled=false 不豁免字段校验，防禁用规避控制区 ID 校验）
+void RuleMatcherTest::disabledRuleWithControlMsgIdFails() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString rulesBase = QStringLiteral(R"({"groups": ["SIM"], "rules": [%1]})");
+    // 禁用规则（enabled=false）引用控制区 ID：同样报错 + 规则位置（序号 + 优先级）
+    expectLoadError(dir, rulesBase.arg(QStringLiteral(
+                        R"({"priority": 30, "msgId": "0x0001", "targets": ["X"], "enabled": false})")),
+                    QStringLiteral("rules[0]"));
+    expectLoadError(dir, rulesBase.arg(QStringLiteral(
+                        R"({"priority": 30, "msgId": "0x0001", "targets": ["X"], "enabled": false})")),
+                    QStringLiteral("priority=30"));
+    // 第二条禁用规则报错时序号定位到 rules[1]
+    const QString twoRules = QStringLiteral(R"({"groups": ["SIM"], "rules": [
+        {"priority": 10, "msgId": "0x1001", "targets": ["X"]},
+        {"priority": 20, "msgId": "0x0003", "targets": ["Y"], "enabled": false}]})");
+    expectLoadError(dir, twoRules, QStringLiteral("rules[1]"));
+}
+
 // src 非法格式（空串/非法字符）→ 报错；"*" 与合法 ID 格式放行
 void RuleMatcherTest::invalidSrcFails() {
     QTemporaryDir dir;
@@ -336,4 +384,31 @@ void RuleMatcherTest::matchResultObservable() {
     QVERIFY(!m3.matched);
     QCOMPARE(m3.ruleIndex, -1);
     QCOMPARE(m3.priority, -1);
+}
+
+// 禁用规则跳过匹配（ticket 23）：enabled=false 规则视为不在规则表中——
+// 同消息落到后续启用规则；仅禁用规则存在时未命中（消息走 defaultAction）。
+// 规则表为排序后形态（loadRoutesConfig 排序保证）
+void RuleMatcherTest::disabledRuleSkippedInMatch() {
+    RouteConfig cfg;
+    cfg.groups = {"SIM"};
+    // 场景 1：禁用规则（优先级更小）不拦截——消息命中后续启用规则（ruleIndex 1）
+    RouteRule disabled = makeRule(10, 0x1001, std::nullopt, {"T-DISABLED"});
+    disabled.enabled = false;
+    cfg.rules = {disabled, makeRule(20, 0x1001, std::nullopt, {"T2"})};
+    const RouteMatch m1 = matchRule(cfg, 0x1001, "SRC-01", "SIM");
+    QVERIFY(m1.matched);
+    QCOMPARE(m1.ruleIndex, 1);  // 禁用规则跳过，命中启用规则
+    QCOMPARE(m1.priority, 20);
+    // 场景 2：仅禁用规则 → 未命中（消息走 defaultAction）
+    RouteConfig onlyDisabled;
+    onlyDisabled.rules = {disabled};
+    QVERIFY(!matchRule(onlyDisabled, 0x1001, "SRC-01", "SIM").matched);
+    // 场景 3：禁用具体规则 + 启用通配规则 → 通配规则命中（禁用规则不拦截通配）
+    RouteConfig wildAfter;
+    wildAfter.rules = {disabled, makeRule(20, std::nullopt, std::nullopt, {"T3"})};
+    const RouteMatch m3 = matchRule(wildAfter, 0x1001, "SRC-01", "SIM");
+    QVERIFY(m3.matched);
+    QCOMPARE(m3.ruleIndex, 1);
+    QCOMPARE(m3.priority, 20);
 }

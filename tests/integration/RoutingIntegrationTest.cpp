@@ -437,6 +437,69 @@ void RoutingIntegrationTest::udpRoutingDelivers() {
     QVERIFY(!udpA.recvFrame(recv, 1000));
 }
 
+// ---- 补充（ticket 23）：enabled=false 规则不投递 ----
+
+// 禁用规则跳过匹配：消息不按禁用规则投递（未命中走 defaultAction）；
+// 同表启用规则不受影响（正常投递）。默认 drop 场景：禁用规则目标收不到任何消息，
+// 丢弃日志即「消息走 defaultAction」的可观测证据
+void RoutingIntegrationTest::disabledRuleNotDelivered() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR"],
+        "defaultAction": "drop",
+        "rules": [
+            {"priority": 10, "msgId": "0x1001", "targets": ["CLIENT-B"], "enabled": false},
+            {"priority": 20, "msgId": "0x1002", "targets": ["CLIENT-B"]}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    TcpTestClient clientA, clientB, clientC;
+    QVERIFY(clientA.connectTo(m_tcpPort));
+    QVERIFY(clientB.connectTo(m_tcpPort));
+    QVERIFY(clientC.connectTo(m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    QVERIFY(clientC.registerClient("CLIENT-C", "RADAR", ErrorCode::Ok));
+    Frame recv;
+    // A 发 0x1001：禁用规则（enabled=false）跳过匹配 → 未命中 → defaultAction=drop 丢弃
+    sendBusinessFrame(clientA, 0x1001, 1, "disabled");
+    QVERIFY(!clientB.recvFrame(recv, 1000));  // 禁用规则的目标收不到
+    QVERIFY(!clientA.recvFrame(recv, 1000));
+    QVERIFY(!clientC.recvFrame(recv, 1000));
+    // 丢弃日志（消息走 defaultAction 的可观测证据，与既有 defaultActionDrop 同断言方式）
+    QTRY_VERIFY_WITH_TIMEOUT(m_log->hasLine(QStringLiteral("defaultAction=drop")), 3000);
+    // A 发 0x1002：启用规则正常投递（禁用不影响同表其他规则）
+    sendBusinessFrame(clientA, 0x1002, 2, "enabled");
+    QVERIFY(clientB.recvFrame(recv));
+    QCOMPARE(static_cast<int>(recv.header.msgId), 0x1002);
+    QCOMPARE(std::string(recv.payload.begin(), recv.payload.end()), std::string("enabled"));
+}
+
+// 禁用规则 + defaultAction=broadcast：消息广播全部已注册会话（不含来源）——
+// 若禁用规则参与匹配，投递将只到其单播目标 CLIENT-B；实际广播证明消息走了 defaultAction
+void RoutingIntegrationTest::disabledRuleFallsToDefaultBroadcast() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR"],
+        "defaultAction": "broadcast",
+        "rules": [
+            {"priority": 10, "msgId": "0x1001", "targets": ["CLIENT-B"], "enabled": false}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    TcpTestClient clientA, clientB, clientC;
+    QVERIFY(clientA.connectTo(m_tcpPort));
+    QVERIFY(clientB.connectTo(m_tcpPort));
+    QVERIFY(clientC.connectTo(m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    QVERIFY(clientC.registerClient("CLIENT-C", "RADAR", ErrorCode::Ok));
+    // A 发 0x1001：禁用规则跳过 → defaultAction=broadcast 广播全部（B 与 C 都收到）
+    sendBusinessFrame(clientA, 0x1001, 1, "to-broadcast");
+    Frame recv;
+    QVERIFY(clientB.recvFrame(recv));
+    QVERIFY(clientC.recvFrame(recv));
+    QVERIFY(!clientA.recvFrame(recv, 1000));  // 广播不含来源会话
+}
+
 // ---- 补充：targets 显式含来源客户端 ID 时来源保留 ----
 
 // spec 02 配套定案：投递不含来源会话，除非 targets 显式含来源 ID（显式意图优先）。

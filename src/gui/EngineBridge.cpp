@@ -82,6 +82,12 @@ bool EngineBridge::isRecordingEnabled() const {
     return m_engine.isRecordingEnabled();
 }
 
+// 路由配置快照查询（引擎侧单一数据源；未启动返回 nullopt——配置生命周期 = 运行期，
+// 消息路由页 serverStarted 后拉取，页面只读展示）
+std::optional<nexalink::RouteConfig> EngineBridge::routeConfig() const {
+    return m_engine.routeConfig();
+}
+
 bool EngineBridge::isRunning() const {
     return m_running;
 }

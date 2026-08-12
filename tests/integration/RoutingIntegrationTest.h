@@ -53,6 +53,10 @@ private slots:
     void udpRoutingDelivers();
     // 补充：targets 显式含来源客户端 ID 时来源保留（spec 02 配套定案，非隐含展开的排除）
     void explicitSourceInTargetsDelivered();
+    // 补充（ticket 23）：enabled=false 规则不投递——消息跳过禁用规则走 defaultAction
+    void disabledRuleNotDelivered();
+    // 补充（ticket 23）：禁用规则 + defaultAction=broadcast——广播全量而非禁用规则单播目标
+    void disabledRuleFallsToDefaultBroadcast();
 
 private:
     // 写 server.json + routes.json（routesJson 为 routes.json 完整内容）并启动引擎
