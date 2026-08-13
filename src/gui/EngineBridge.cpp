@@ -88,6 +88,13 @@ std::optional<nexalink::RouteConfig> EngineBridge::routeConfig() const {
     return m_engine.routeConfig();
 }
 
+// 路由规则保存：经引擎 API 校验 + 写回（GUI 线程调用；失败返回定位错误——页面弹框数据源。
+// 引擎侧封装（updateRoutes）已保证：校验复用启动校验链、失败不写盘、.bak 备份 + 原子写）
+std::optional<nexalink::ConfigFieldError> EngineBridge::saveRouteRules(
+    const std::vector<nexalink::RouteRule>& rules) {
+    return m_engine.updateRoutes(m_configDir.toStdString(), rules);
+}
+
 bool EngineBridge::isRunning() const {
     return m_running;
 }

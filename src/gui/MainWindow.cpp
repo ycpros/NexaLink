@@ -148,6 +148,12 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
             this, [this](const QString& message) {
                 statusBar()->showMessage(message, 5000);
             });
+    // RoutesPage → MainWindow: 规则保存结果状态栏反馈（成功/失败；与客户端页同模式——
+    // 保存后重启生效提示落状态栏，命令反馈不静默吞错，ticket 24）
+    connect(m_routes, &RoutesPage::statusMessage,
+            this, [this](const QString& message) {
+                statusBar()->showMessage(message, 5000);
+            });
 
     // 步骤 4：引擎桥 → 主窗口（状态指示 + 按钮互斥 + 状态栏反馈）
     // EngineBridge → MainWindow: 启动成功，切换「运行中」指示

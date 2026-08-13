@@ -15,9 +15,37 @@
 #include <QAbstractTableModel>
 #include <QString>
 
+#include <optional>  // formatRuleSource 入参（来源 optional）
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "router/RuleMatcher.h"  // RouteConfig（applyRouteConfig 数据源）
+
+namespace nexalink_gui {
+
+// 目标元素展示（组名 → "GROUP:组名" 前缀，与来源列同一展示形式——原型规则表 GROUP:AIR
+// 形式；"ALL" 广播关键字原样；其余为客户端 ID 原样）。组名判定依赖组列表（groups 快照）。
+// 表格行与删除确认摘要共用（ticket 24：单一来源，两处展示形式不漂移）
+inline QString formatRuleTarget(const std::string& target,
+                                const std::unordered_set<std::string>& groups) {
+    if (groups.count(target) != 0) {
+        return QStringLiteral("GROUP:") + QString::fromStdString(target);
+    }
+    return QString::fromStdString(target);
+}
+
+// 来源展示三态（ticket 23：来源显示客户端 ID/组名/ANY）：空或 "*" = ANY；
+// 组名（在组列表）→ "GROUP:组名"；否则按客户端 ID 原样
+inline QString formatRuleSource(const std::optional<std::string>& src,
+                                const std::unordered_set<std::string>& groups) {
+    if (!src.has_value() || *src == "*") {
+        return QStringLiteral("ANY");
+    }
+    return formatRuleTarget(*src, groups);
+}
+
+}  // namespace nexalink_gui
 
 // 路由规则表模型：列 = 优先级 / 消息 / 来源 / 目标 / 状态（与原型规则表一致）。
 // 行数据在 applyRouteConfig 时预格式化（规则条数少——数十条以内，格式化成本可忽略；

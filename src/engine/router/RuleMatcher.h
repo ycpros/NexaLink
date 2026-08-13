@@ -16,6 +16,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <nlohmann/json.hpp>  // 第三方单头（vendored，MIT）：validateRoutesConfig 入参（内存文档校验）
+
 #include "config/ServerConfig.h"    // ConfigFieldError（配置错误结构化返回）
 #include "protocol/Identifier.h"    // isValidIdentifier（组名/src/targets 格式校验）
 #include "protocol/MessageRegistry.h"  // classifyMessage（控制区/保留 ID 豁免与校验）
@@ -53,6 +55,16 @@ struct RouteMatch {
     int priority = -1;     // 命中规则的优先级（展示用；未命中为 -1）
 };
 
+// 解析规则 msgId 字符串："*" 全通配 → out=nullopt 并返回 true；"0xXXXX"（0x/0X 前缀，
+// 1–4 位十六进制，≤ 0xFFFF）→ 值；其余格式非法返回 false。
+// 启动校验（parseRule）与 GUI 编辑对话框共用，单一来源不漂移（ticket 24）
+bool parseMsgIdText(const std::string& s, std::optional<uint16_t>& out);
+
+// 校验规则目标元素合法性（三选一）："ALL" 广播关键字 / 组列表中的组名 / 合法客户端 ID 格式
+//（动态 ID 存在性运行时判定——启动校验只能验格式）。启动校验（parseRule 步骤 4）与
+// GUI 编辑对话框共用，单一来源不漂移（ticket 24——与 parseMsgIdText 同模式）
+bool isValidRuleTarget(const std::string& target, const std::unordered_set<std::string>& groups);
+
 // 加载并校验 routes.json（fail-fast，spec：配置错误启动失败）。
 // path: routes.json 路径。成功返回 nullopt 并填充 out（rules 已按优先级排序）；
 // 失败返回首个错误（field 为 JSON 路径如 "rules[2].msgId"，reason 含规则位置与中文详情）。
@@ -62,6 +74,15 @@ struct RouteMatch {
 // src 可选（合法 ID 格式或 "*"）、targets 必填非空数组（元素 = ALL | 组名 | 合法客户端 ID 格式）、
 // enabled 可选布尔（缺省 true，ticket 23）——全部字段校验不因 enabled=false 豁免（防禁用规避校验）。
 std::optional<ConfigFieldError> loadRoutesConfig(const std::string& path, RouteConfig& out);
+
+// 校验路由配置文档（内存形态；ticket 24 保存写回前复用启动同一套校验链——
+// loadRoutesConfig = loadJsonFile + validateRoutesConfig，两份校验路径单一一处不漂移）。
+// j: 路由配置文档（顶层对象；普通 json 读入或 ordered_json 转换均可）；out: 校验通过时
+// 填充解析结果（rules 已按优先级稳定排序）。失败返回首个错误（与 loadRoutesConfig 相同
+// 语义：field 为 JSON 路径，reason 含规则位置与中文详情——GUI 保存失败对话框数据源）。
+// 校验范围与 loadRoutesConfig 完全一致（控制区 ID 豁免 fail-fast / msgId 格式 / 组存在性 /
+// 目标合法 / enabled 类型），启动与保存对同一文档的判定永不漂移。
+std::optional<ConfigFieldError> validateRoutesConfig(const nlohmann::json& j, RouteConfig& out);
 
 // 规则匹配（纯逻辑，spec 单元 seam：RuleMatcher）。
 // msgId: 帧消息 ID；srcClientId/srcGroup: 来源会话的注册身份（客户端 ID 与分组）。

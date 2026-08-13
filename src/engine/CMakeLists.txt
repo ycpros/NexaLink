@@ -42,6 +42,8 @@ add_library(nexalink_engine STATIC
     config/ClientsConfig.h
     config/ConfigPaths.h
     config/JsonFileLoader.h
+    config/ConfigWriter.cpp
+    config/ConfigWriter.h
 )
 
 # 公共头路径：下游 include <engine.h> / <protocol/...> 等

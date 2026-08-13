@@ -13,32 +13,11 @@
 
 #include <string>  // std::string（来源/目标格式化入参）
 
+#include "Util/logger.h"  // InfoL（路由配置行数日志——配置加载可观测，ticket 24）
+
 #include "Format.h"  // formatMessageName（消息 ID → 名称展示，单一来源）
 
 namespace {
-
-// 目标元素展示（组名 → "GROUP:组名" 前缀，与来源列同一展示形式——原型规则表 GROUP:AIR
-// 形式；"ALL" 广播关键字原样；其余为客户端 ID 原样）。
-// 组名判定依赖组列表（groups 快照），与来源列共用（ticket 23：目标数组合并显示）
-QString formatTarget(const std::string& target, const std::unordered_set<std::string>& groups) {
-    if (groups.count(target) != 0) {
-        return QStringLiteral("GROUP:") + QString::fromStdString(target);
-    }
-    return QString::fromStdString(target);
-}
-
-// 来源展示三态（ticket 23：来源显示客户端 ID/组名/ANY）：空或 "*" = ANY；
-// 组名（在组列表）→ "GROUP:组名"；否则按客户端 ID 原样
-QString formatSource(const std::optional<std::string>& src,
-                     const std::unordered_set<std::string>& groups) {
-    if (!src.has_value() || *src == "*") {
-        return QStringLiteral("ANY");
-    }
-    if (groups.count(*src) != 0) {
-        return QStringLiteral("GROUP:") + QString::fromStdString(*src);
-    }
-    return QString::fromStdString(*src);
-}
 
 // 禁用行前景色（标灰）：暗色主题下的禁用态可辨识灰（0x8a95a3——与占位页描述灰字同色系；
 // 启用行返回默认前景——视图取 palette 文本色，不覆写）
@@ -54,6 +33,9 @@ RoutesTableModel::RoutesTableModel(QObject* parent)
 // 应用路由配置快照：预格式化全部规则行（组名判定用 groups 集合——来源/目标展示数据源；
 // 规则表已按优先级升序排序（loadRoutesConfig 保证），行顺序即展示顺序）
 void RoutesTableModel::applyRouteConfig(const nexalink::RouteConfig& cfg) {
+    // 配置加载可观测（系统日志页可查：启动/编辑后规则表填充的行数——UIA 排查发现
+    // 快照 rules 恒空 bug 时的定位手段，定型为运维日志）
+    InfoL << "routes table loaded: " << cfg.rules.size() << " rule(s)";
     beginResetModel();
     m_rows.clear();
     m_rows.reserve(cfg.rules.size());
@@ -65,12 +47,13 @@ void RoutesTableModel::applyRouteConfig(const nexalink::RouteConfig& cfg) {
         row.msgId = rule.msgId.has_value()
                         ? nexalink_gui::formatMessageName(*rule.msgId)
                         : QStringLiteral("*");
-        row.source = formatSource(rule.src, cfg.groups);
-        // 目标列：数组合并显示（", " 连接；组名 GROUP: 前缀 / ALL 原样 / 客户端 ID 原样）
+        row.source = nexalink_gui::formatRuleSource(rule.src, cfg.groups);
+        // 目标列：数组合并显示（", " 连接；组名 GROUP: 前缀 / ALL 原样 / 客户端 ID 原样——
+        // 元素格式化与删除确认摘要共用 formatRuleTarget，单一来源）
         QStringList targetParts;
         targetParts.reserve(static_cast<int>(rule.targets.size()));
         for (const std::string& target : rule.targets) {
-            targetParts.append(formatTarget(target, cfg.groups));
+            targetParts.append(nexalink_gui::formatRuleTarget(target, cfg.groups));
         }
         row.targets = targetParts.join(QStringLiteral(", "));
         row.enabled = rule.enabled;  // 启用状态（ticket 23：禁用行标灰 + 状态列）

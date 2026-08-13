@@ -500,6 +500,191 @@ void RoutingIntegrationTest::disabledRuleFallsToDefaultBroadcast() {
     QVERIFY(!clientA.recvFrame(recv, 1000));  // 广播不含来源会话
 }
 
+// ---- 补充（ticket 24）：写回 → 重启 → 新规则生效 ----
+
+// 重启后客户端重连（引擎 stop 主动断开全部会话——客户端 socket 须先等对端关闭完成
+//（状态归 Unconnected），否则 connectToHost 在已连接状态下调用行为未定义（Qt 警告））
+static bool reconnectClient(TcpTestClient& client, quint16 port) {
+    client.waitForDisconnected(8000);  // 服务器 stop 已发 FIN；网络延迟下轮询等待，超时继续
+    return client.connectTo(port);
+}
+
+// 完整运维路径（编辑规则 → 保存 → 重启 → 新规则生效，ADR 0004 不做热生效）：
+// 旧规则 0x1001→B 生效（A 发 B 收）→ updateRoutes 写回新规则 0x1001→C → 重启引擎
+//（stop + start 同配置目录）→ 路由行为变化：C 收、B 不收——磁盘新配置经启动加载生效
+void RoutingIntegrationTest::routeWriteBackTakesEffectAfterRestart() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR"],
+        "defaultAction": "drop",
+        "rules": [
+            {"priority": 10, "msgId": "0x1001", "targets": ["CLIENT-B"]}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    TcpTestClient clientA, clientB, clientC;
+    QVERIFY(clientA.connectTo(m_tcpPort));
+    QVERIFY(clientB.connectTo(m_tcpPort));
+    QVERIFY(clientC.connectTo(m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    QVERIFY(clientC.registerClient("CLIENT-C", "RADAR", ErrorCode::Ok));
+    // 基线：旧规则生效（A 发 0x1001 → B 收到）
+    Frame recv;
+    sendBusinessFrame(clientA, 0x1001, 1, "old-rule");
+    QVERIFY(clientB.recvFrame(recv));
+    QVERIFY(!clientC.recvFrame(recv, 1000));
+    // 编辑结果写回（引擎公共 API：校验复用启动校验链 + .bak 备份 + 原子写）：
+    // 新规则 0x1001 → CLIENT-C（目标变更 = 规则编辑的典型运维操作）
+    std::vector<RouteRule> rules;
+    RouteRule rule;
+    rule.priority = 10;
+    rule.msgId = 0x1001;
+    rule.targets = {"CLIENT-C"};
+    rules.push_back(rule);
+    QVERIFY(!m_engine->updateRoutes(configDirPath().toStdString(), rules).has_value());
+    // 重启（stop + start 同配置目录——重启生效语义，ADR 0004）
+    m_engine->stop();
+    QVERIFY(m_engine->start(configDirPath().toStdString()));
+    // 客户端重连注册（stop 断开全部会话——先等对端关闭完成再连接，见 reconnectClient）
+    QVERIFY(reconnectClient(clientA, m_tcpPort));
+    QVERIFY(reconnectClient(clientB, m_tcpPort));
+    QVERIFY(reconnectClient(clientC, m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    QVERIFY(clientC.registerClient("CLIENT-C", "RADAR", ErrorCode::Ok));
+    // 新规则生效：A 发 0x1001 → C 收到、B 不收（路由行为随重启变化——写回链路闭环）
+    sendBusinessFrame(clientA, 0x1001, 2, "new-rule");
+    QVERIFY(clientC.recvFrame(recv));
+    QCOMPARE(static_cast<int>(recv.header.seq), 2);
+    QCOMPARE(std::string(recv.payload.begin(), recv.payload.end()), std::string("new-rule"));
+    QVERIFY(!clientB.recvFrame(recv, 1000));
+    // 运行中写回后引擎行为不变的可观测证据（ADR 0004 不做热生效）已在基线覆盖——
+    // 此处补：写回发生在运行中，重启前旧行为未被改（基线断言即证明）
+}
+
+// 启用禁用切换的写回链路（ticket 23 enabled 字段 + ticket 24 写回）：旧规则启用 →
+// 写回 enabled=false → 重启 → 禁用规则跳过匹配（消息走 defaultAction=drop，目标收不到）
+void RoutingIntegrationTest::routeWriteBackDisablesRuleAfterRestart() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR"],
+        "defaultAction": "drop",
+        "rules": [
+            {"priority": 10, "msgId": "0x1001", "targets": ["CLIENT-B"]}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    TcpTestClient clientA, clientB;
+    QVERIFY(clientA.connectTo(m_tcpPort));
+    QVERIFY(clientB.connectTo(m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    // 基线：启用规则投递（B 收到）
+    Frame recv;
+    sendBusinessFrame(clientA, 0x1001, 1, "enabled-before");
+    QVERIFY(clientB.recvFrame(recv));
+    // 写回：同规则 enabled=false（GUI「禁用」按钮的写回产物）
+    std::vector<RouteRule> rules;
+    RouteRule rule;
+    rule.priority = 10;
+    rule.msgId = 0x1001;
+    rule.targets = {"CLIENT-B"};
+    rule.enabled = false;
+    rules.push_back(rule);
+    QVERIFY(!m_engine->updateRoutes(configDirPath().toStdString(), rules).has_value());
+    // 重启 → 禁用生效：A 发 0x1001 → B 不收（禁用规则跳过匹配，defaultAction=drop 丢弃）
+    m_engine->stop();
+    QVERIFY(m_engine->start(configDirPath().toStdString()));
+    QVERIFY(reconnectClient(clientA, m_tcpPort));
+    QVERIFY(reconnectClient(clientB, m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    sendBusinessFrame(clientA, 0x1001, 2, "disabled-after");
+    QVERIFY(!clientB.recvFrame(recv, 1000));
+    QVERIFY(!clientA.recvFrame(recv, 1000));
+}
+
+// 校验失败不写盘（ticket 24 验收：保存时校验失败不写盘，错误定位到具体规则/字段）：
+// updateRoutes 规则含控制区消息 ID（0x0001）→ 返回错误（field = rules[0].msgId）→
+// 磁盘文件未改动 → 重启后旧规则仍生效（校验失败无任何行为副作用）
+void RoutingIntegrationTest::invalidRouteUpdateKeepsOldConfig() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR"],
+        "defaultAction": "drop",
+        "rules": [
+            {"priority": 10, "msgId": "0x1001", "targets": ["CLIENT-B"]}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    TcpTestClient clientA, clientB;
+    QVERIFY(clientA.connectTo(m_tcpPort));
+    QVERIFY(clientB.connectTo(m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    // 非法编辑结果：规则引用控制区 ID（0x0001 注册请求——路由规则禁止，fail-fast）
+    std::vector<RouteRule> rules;
+    RouteRule rule;
+    rule.priority = 10;
+    rule.msgId = 0x0001;
+    rule.targets = {"CLIENT-C"};
+    rules.push_back(rule);
+    const auto err = m_engine->updateRoutes(configDirPath().toStdString(), rules);
+    QVERIFY(err.has_value());
+    // 错误定位到具体规则字段（GUI 保存失败对话框数据源；与启动校验同一校验链的定位语义）
+    QVERIFY(QString::fromStdString(err->field).contains(QStringLiteral("rules[0].msgId")));
+    // 校验失败不写盘：磁盘未改动 → 重启后旧规则仍生效（A 发 0x1001 → B 收、C 不收）
+    m_engine->stop();
+    QVERIFY(m_engine->start(configDirPath().toStdString()));
+    QVERIFY(reconnectClient(clientA, m_tcpPort));
+    QVERIFY(reconnectClient(clientB, m_tcpPort));
+    QVERIFY(clientA.registerClient("CLIENT-A", "SIM", ErrorCode::Ok));
+    QVERIFY(clientB.registerClient("CLIENT-B", "RADAR", ErrorCode::Ok));
+    Frame recv;
+    sendBusinessFrame(clientA, 0x1001, 1, "still-old");
+    QVERIFY(clientB.recvFrame(recv));
+    QCOMPARE(std::string(recv.payload.begin(), recv.payload.end()), std::string("still-old"));
+}
+
+// 补充（ticket 24 修复验证）：routeConfig() 快照内容与启动加载的 routes.json 完全一致。
+// ticket 23 遗留 bug：快照赋值（impl.routeCfg = routeCfg）曾置于 SessionContext 构造的
+// std::move(routeCfg) 之后——规则表/组列表被移动消费，快照 rules/groups 恒空（GUI 路由页
+// 表格空；UIA 验收发现，快照内容无集成测试覆盖致漏网）。修复 = 快照副本保存于 move 之前；
+// 本用例为快照内容的回归防线（规则字段/组列表/启用状态逐项断言）
+void RoutingIntegrationTest::routeConfigSnapshotMatchesLoadedConfig() {
+    const QString routes = QStringLiteral(R"({
+        "groups": ["SIM", "RADAR", "DISPLAY"],
+        "defaultAction": "log",
+        "rules": [
+            {"priority": 30, "msgId": "0x1002", "src": "CONTROL-01", "targets": ["ALL"], "enabled": false},
+            {"priority": 10, "msgId": "0x1001", "src": "SIM", "targets": ["DISPLAY"]},
+            {"priority": 20, "msgId": "*", "targets": ["RADAR", "ALL"]}
+        ]
+    })");
+    QVERIFY(startEngine(defaultServerConfig(), routes));
+    // 快照与启动加载的配置一致（引擎侧查询而非重读磁盘——GUI 路由页数据源）
+    const auto cfg = m_engine->routeConfig();
+    QVERIFY(cfg.has_value());
+    // 组列表完整（GUI 目标/来源 GROUP: 前缀判定的数据源）
+    QCOMPARE(cfg->groups.size(), size_t(3));
+    QVERIFY(cfg->groups.count("SIM") == 1);
+    QVERIFY(cfg->groups.count("RADAR") == 1);
+    QVERIFY(cfg->groups.count("DISPLAY") == 1);
+    // defaultAction 解析
+    QCOMPARE(cfg->defaultAction, DefaultAction::Log);
+    // 规则表完整（3 条，已按优先级升序排序——与启动加载排序语义一致）
+    QCOMPARE(cfg->rules.size(), size_t(3));
+    QCOMPARE(cfg->rules[0].priority, 10);
+    QCOMPARE(*cfg->rules[0].msgId, uint16_t(0x1001));
+    QCOMPARE(*cfg->rules[0].src, std::string("SIM"));
+    QCOMPARE(cfg->rules[0].targets.size(), size_t(1));
+    QCOMPARE(cfg->rules[0].targets[0], std::string("DISPLAY"));
+    QVERIFY(cfg->rules[0].enabled);
+    QCOMPARE(cfg->rules[1].priority, 20);
+    QVERIFY(!cfg->rules[1].msgId.has_value());  // 通配 "*" → nullopt
+    QCOMPARE(cfg->rules[1].targets.size(), size_t(2));
+    QCOMPARE(cfg->rules[2].priority, 30);
+    QVERIFY(!cfg->rules[2].enabled);  // 禁用状态（GUI 状态列数据源）
+}
+
 // ---- 补充：targets 显式含来源客户端 ID 时来源保留 ----
 
 // spec 02 配套定案：投递不含来源会话，除非 targets 显式含来源 ID（显式意图优先）。

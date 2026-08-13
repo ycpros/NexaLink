@@ -20,7 +20,8 @@
 #include <QObject>
 #include <QString>
 
-#include <optional>  // routeConfig 返回类型（nullopt = 未启动）
+#include <optional>  // routeConfig 返回类型（nullopt = 未启动）/ saveRouteRules 错误返回
+#include <vector>
 
 #include "engine.h"  // nexalink::Engine / SessionEvent / StatsSnapshot / MessageLineEvent / StartError / RouteConfig
 
@@ -65,6 +66,15 @@ public:
     // 引擎侧查询而非重读磁盘（同 isRecordingEnabled 哲学——避免运行期配置改动与
     // 引擎实际状态分叉，引擎即权威）
     std::optional<nexalink::RouteConfig> routeConfig() const;
+
+    // 路由规则保存（消息路由页「保存」按钮路径）：编辑结果经引擎 API 校验 + 写回 routes.json
+    //（.bak 备份 + 原子写 + 键序保持，重启生效——ADR 0004 不做热生效）。
+    // rules: 编辑后的完整规则表（页面草稿；顺序 = 展示顺序 = 优先级升序）。
+    // 返回 nullopt = 写盘成功；否则为校验/写盘错误（field 定位到具体规则字段如
+    // "rules[2].msgId"，页面保存失败对话框数据源；校验失败不写盘：失败时磁盘文件未改动）。
+    // 与运行状态无关（停止时亦可保存）
+    std::optional<nexalink::ConfigFieldError> saveRouteRules(
+        const std::vector<nexalink::RouteRule>& rules);
 
     // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录；页面启动成功读 server.json 的路径来源）
     QString configDir() const { return m_configDir; }

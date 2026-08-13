@@ -15,6 +15,7 @@
 
 #include "ClientsConfigTest.h"
 #include "ConfigPathsTest.h"
+#include "ConfigWriterTest.h"
 #include "ControlMessagesTest.h"
 #include "FrameProtocolTest.h"
 #include "MessageRegistryTest.h"
@@ -40,6 +41,7 @@ int main(int argc, char* argv[]) {
     MessageRegistryTest registryTest;       // 消息 ID 注册表测试：分区判定与 ID→名称查询
     SessionRegistryTest sessionRegTest;     // 注册状态机测试：校验/踢旧/未注册拒绝
     RuleMatcherTest ruleMatcherTest;        // 路由规则匹配器测试：配置校验/匹配语义（ticket 13）
+    ConfigWriterTest configWriterTest;      // 配置写回测试：键序/备份/原子写/校验失败不写盘（ticket 24）
     ServerConfigTest serverConfigTest;      // server.json 校验测试：recordMessagePayload/log 段（ticket 15）
     ClientsConfigTest clientsConfigTest;    // clients.json 校验测试：可选元数据（ticket 15）
     ConfigPathsTest configPathsTest;        // 配置路径拼接测试：平台无关 API（ticket 15）
@@ -56,6 +58,7 @@ int main(int argc, char* argv[]) {
     status |= QTest::qExec(&registryTest, argc, argv);
     status |= QTest::qExec(&sessionRegTest, argc, argv);
     status |= QTest::qExec(&ruleMatcherTest, argc, argv);
+    status |= QTest::qExec(&configWriterTest, argc, argv);
     status |= QTest::qExec(&serverConfigTest, argc, argv);
     status |= QTest::qExec(&clientsConfigTest, argc, argv);
     status |= QTest::qExec(&configPathsTest, argc, argv);

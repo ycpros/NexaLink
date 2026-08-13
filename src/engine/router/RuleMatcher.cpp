@@ -24,36 +24,6 @@ static std::string rulePosition(size_t index, int priority) {
     return "rules[" + std::to_string(index) + "](priority=" + std::to_string(priority) + ")";
 }
 
-// 解析规则 msgId 字符串：全通配 "*" → nullopt；"0xXXXX"（1–4 位十六进制，0x/0X 前缀）→ 值。
-// 返回 false 表示格式非法（非 0x 前缀 / 非十六进制字符 / 超过 0xFFFF）
-static bool parseMsgId(const std::string& s, std::optional<uint16_t>& out) {
-    if (s == "*") {
-        out = std::nullopt;
-        return true;
-    }
-    if (s.size() < 3 || s.size() > 6 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) {
-        return false;
-    }
-    uint32_t v = 0;
-    for (size_t i = 2; i < s.size(); ++i) {
-        const char c = s[i];
-        uint32_t d;
-        if (c >= '0' && c <= '9') {
-            d = static_cast<uint32_t>(c - '0');
-        } else if (c >= 'a' && c <= 'f') {
-            d = static_cast<uint32_t>(c - 'a' + 10);
-        } else if (c >= 'A' && c <= 'F') {
-            d = static_cast<uint32_t>(c - 'A' + 10);
-        } else {
-            return false;
-        }
-        v = (v << 4) | d;
-    }
-    // 长度约束（≤ 4 位十六进制）保证 v ≤ 0xFFFF，无需范围复查
-    out = static_cast<uint16_t>(v);
-    return true;
-}
-
 // 解析并校验一条规则（下标 index 用于错误定位；groups 供 targets 组名判定）。
 // 校验顺序：priority → msgId → src → targets → enabled，返回首个错误（fail-fast）；
 // enabled 的校验放在最后（缺省 true 不阻断既有字段校验）——全部字段校验
@@ -87,7 +57,7 @@ static std::optional<ConfigFieldError> parseRule(const nlohmann::json& r, size_t
         return ConfigFieldError{path + ".msgId", "类型错误：应为字符串"};
     }
     const std::string msgIdStr = r["msgId"].get<std::string>();
-    if (!parseMsgId(msgIdStr, out.msgId)) {
+    if (!parseMsgIdText(msgIdStr, out.msgId)) {
         return ConfigFieldError{path + ".msgId",
                                 "格式错误：应为 \"*\" 或 0x 前缀十六进制（0x0000–0xFFFF）"};
     }
@@ -131,11 +101,9 @@ static std::optional<ConfigFieldError> parseRule(const nlohmann::json& r, size_t
                                     "类型错误：元素应为字符串"};
         }
         const std::string ts = t.get<std::string>();
-        const bool isAll = ts == "ALL";
-        const bool isGroup = groups.count(ts) != 0;
-        // 目标三选一：ALL / 组列表中的组名 / 合法客户端 ID 格式（动态 ID 存在性运行时判定，
-        // 不在线即跳过投递——启动校验只能验格式，spec：targets 支持客户端 ID / 组名 / ALL 混写）
-        if (!isAll && !isGroup && !isValidIdentifier(ts)) {
+        // 目标三选一判定（isValidRuleTarget 公共函数——GUI 编辑对话框共用，单一来源不漂移，
+        // ticket 24；动态 ID 存在性运行时判定：不在线即跳过投递，启动校验只能验格式）
+        if (!isValidRuleTarget(ts, groups)) {
             return ConfigFieldError{path + ".targets[" + std::to_string(i) + "]",
                                     "取值范围错误：目标不在组列表且不是合法客户端 ID（[A-Za-z0-9_-] 1–32）/ALL"};
         }
@@ -155,12 +123,58 @@ static std::optional<ConfigFieldError> parseRule(const nlohmann::json& r, size_t
 
 }  // namespace
 
-// 加载并校验 routes.json：顶层对象 → groups → defaultAction → rules（逐条解析，首个错误返回）
+// 规则目标元素合法性（三选一）："ALL" 广播关键字 / 组列表中的组名 / 合法客户端 ID 格式。
+// 公共函数（RuleMatcher.h 声明）：启动校验（parseRule 内部）与 GUI 编辑对话框共用，
+// 单一来源不漂移（ticket 24——与 parseMsgIdText 同模式）；定义置于匿名 namespace 之外
+bool isValidRuleTarget(const std::string& target, const std::unordered_set<std::string>& groups) {
+    return target == "ALL" || groups.count(target) != 0 || isValidIdentifier(target);
+}
+
+// 解析规则 msgId 字符串：全通配 "*" → nullopt；"0xXXXX"（1–4 位十六进制，0x/0X 前缀）→ 值。
+// 返回 false 表示格式非法（非 0x 前缀 / 非十六进制字符 / 超过 0xFFFF）。
+// 公共函数（RuleMatcher.h 声明）：启动校验（parseRule 内部）与 GUI 编辑对话框共用，
+// 单一来源不漂移（ticket 24）。定义置于匿名 namespace 之外——GUI 链接需要外部链接性
+bool parseMsgIdText(const std::string& s, std::optional<uint16_t>& out) {
+    if (s == "*") {
+        out = std::nullopt;
+        return true;
+    }
+    if (s.size() < 3 || s.size() > 6 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) {
+        return false;
+    }
+    uint32_t v = 0;
+    for (size_t i = 2; i < s.size(); ++i) {
+        const char c = s[i];
+        uint32_t d;
+        if (c >= '0' && c <= '9') {
+            d = static_cast<uint32_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            d = static_cast<uint32_t>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            d = static_cast<uint32_t>(c - 'A' + 10);
+        } else {
+            return false;
+        }
+        v = (v << 4) | d;
+    }
+    // 长度约束（≤ 4 位十六进制）保证 v ≤ 0xFFFF，无需范围复查
+    out = static_cast<uint16_t>(v);
+    return true;
+}
+
+// 加载并校验 routes.json：文件读取（loadJsonFile）→ 内存文档整体校验（validateRoutesConfig，
+// ticket 24：保存写回复用同一校验链——本函数与 updateRoutes 对同一文档的判定永不漂移）
 std::optional<ConfigFieldError> loadRoutesConfig(const std::string& path, RouteConfig& out) {
     nlohmann::json j;
     if (auto err = loadJsonFile(path, j)) {
         return err;
     }
+    return validateRoutesConfig(j, out);
+}
+
+// 校验路由配置文档（内存形态；ticket 24 保存写回前整体校验——groups/defaultAction/rules
+// 全部字段，与控制区 ID 豁免 fail-fast 语义与启动完全一致）
+std::optional<ConfigFieldError> validateRoutesConfig(const nlohmann::json& j, RouteConfig& out) {
     if (!j.is_object()) {
         return ConfigFieldError{"", "顶层应为 JSON 对象"};
     }

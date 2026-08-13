@@ -57,6 +57,15 @@ private slots:
     void disabledRuleNotDelivered();
     // 补充（ticket 23）：禁用规则 + defaultAction=broadcast——广播全量而非禁用规则单播目标
     void disabledRuleFallsToDefaultBroadcast();
+    // 补充（ticket 24）：写回 → 重启 → 新规则生效——改规则后路由行为变化（完整运维路径）
+    void routeWriteBackTakesEffectAfterRestart();
+    // 补充（ticket 24）：禁用规则写回 → 重启 → 禁用生效（enabled 切换的写回链路全语义）
+    void routeWriteBackDisablesRuleAfterRestart();
+    // 补充（ticket 24）：校验失败不写盘——错误定位到具体规则字段，重启后旧规则仍生效
+    void invalidRouteUpdateKeepsOldConfig();
+    // 补充（ticket 24 修复）：routeConfig() 快照内容与启动加载的 routes.json 一致
+    //（ticket 23 遗留：快照赋值在 move 之后恒空——快照内容断言回归防线）
+    void routeConfigSnapshotMatchesLoadedConfig();
 
 private:
     // 写 server.json + routes.json（routesJson 为 routes.json 完整内容）并启动引擎

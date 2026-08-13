@@ -37,6 +37,8 @@ add_executable(nexalink_gui WIN32
     RoutesPage.h
     RoutesTableModel.cpp
     RoutesTableModel.h
+    RuleEditDialog.cpp
+    RuleEditDialog.h
     StatCard.cpp
     StatCard.h
     TrafficChart.cpp

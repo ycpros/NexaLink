@@ -277,6 +277,24 @@ public:
     // 单线程调用方保护（同 kickClient），查询线程可安全持有拷贝
     std::optional<RouteConfig> routeConfig() const;
 
+    // 路由规则整体写回（ticket 24：在线编辑写回 routes.json，重启生效——ADR 0004 不做热生效）。
+    // configDir: 配置目录（与 start 同语义：空 = 可执行文件同目录）；rules: 编辑后的完整
+    // 规则表（GUI 草稿：新增/删除/启用禁用均体现于该表；顺序 = 展示顺序 = 优先级升序——
+    // 写盘后启动加载会再次稳定排序，顺序不漂移语义）。
+    // 流程：读取现有 routes.json（groups/defaultAction 及未知键保留——本 API 只编辑规则）→
+    // 以 ordered_json 重建 rules 数组（键序：priority/msgId/src/targets/enabled；msgId 归一
+    // 为大写 0x 前缀；src 为 ANY 时省略；enabled=true 省略——与示例文件同形）→ 复用启动
+    // 同一套校验链（validateRoutesConfig：控制区 ID 豁免 fail-fast / msgId 格式 / 组存在性 /
+    // 目标合法）对最终文档整体校验 → 通过后 ConfigWriter 写回（.bak 备份 + 原子写，键序保持）。
+    // 返回 nullopt = 写盘成功（含备份）；否则校验/写盘错误（field 定位到具体规则字段如
+    // "rules[2].msgId"，reason 中文——GUI 保存失败对话框数据源）。校验失败不写盘：返回错误
+    // 时原文件与 .bak 均未改动。
+    // 与运行状态无关（停止时也可保存——文件层操作；「重启后生效」语义天然覆盖两种状态；
+    // 运行中写回后引擎运行态不变，界面以「重启后生效」提示弥合，ADR 0004）。
+    // 线程安全：GUI 保存路径单线程调用；与 start/stop 竞态由调用方保证（同 kickClient 语义）。
+    std::optional<ConfigFieldError> updateRoutes(const std::string& configDir,
+                                                 const std::vector<RouteRule>& rules);
+
     // 最近一次 start 的失败详情（start 返回 false 后读取；成功后重置为 None）
     const StartError& lastStartError() const;
 

@@ -21,6 +21,8 @@
 
 #include "config/ClientsConfig.h"     // clients.json 加载与校验（可选元数据，缺失/空允许）
 #include "config/ConfigPaths.h"       // configFilePath（配置路径平台无关拼接）
+#include "config/ConfigWriter.h"      // writeJsonFileAtomic（写回原语：.bak 备份 + 原子写，ticket 24）
+#include "config/JsonFileLoader.h"    // loadJsonFile（updateRoutes 读取现有 routes.json——有序读入保键序）
 #include "config/ServerConfig.h"      // server.json 加载与校验
 #include "log/GuiLogChannel.h"        // GUI 日志通道（缓冲/限频/批量分发，ticket 18 日志页数据管道）
 #include "record/PayloadRecorder.h"   // PayloadRecorder（报文记录导出——exportSnapshot 完整定义）
@@ -170,6 +172,14 @@ bool Engine::start(const std::string& configDir) {
     } else if (auto fileChannel = toolkit::Logger::Instance().get("nexalink-file")) {
         fileChannel->setLevel(logLevelFromConfig(cfg.logLevel));  // 重启生效：级别随配置更新
     }
+    // 步骤 4.75：路由配置快照副本先行保存（引擎侧查询数据源——GUI 消息路由页在 serverStarted
+    // 后经 routeConfig() 拉取）。副本保存必须置于 move 之前：步骤 5 的 SessionContext/Router
+    // 构造按值移动消费规则表（std::move(routeCfg)），若在 move 之后才取快照将得到空表
+    //（ticket 23 遗留：快照赋值曾置于步骤 8.25，rules/groups 恒空——UIA 验收发现，
+    // routeConfig 内容无集成测试覆盖致漏网；修复 + 快照内容断言见 ticket 24）。
+    // 「失败路径不残留快照」语义不变：本步骤仅保存局部副本，写入 impl 的赋值仍在
+    // 全部启动步骤成功之后（步骤 8.25 移入副本）
+    const RouteConfig routeSnapshot = routeCfg;
     // 步骤 5：创建会话共享上下文（配置 + 路由配置；dispatcher/stats 跨生命周期共享，
     // 先于监听启动注入——首个会话建立前聚合器入口已可用）
     auto ctx = std::make_shared<SessionContext>(cfg, std::move(routeCfg));
@@ -232,8 +242,8 @@ bool Engine::start(const std::string& configDir) {
     // 步骤 8.25：路由配置快照（引擎侧查询数据源——GUI 消息路由页在 serverStarted 后经
     // routeConfig() 拉取）。赋值置于全部启动步骤成功之后：任何失败路径（配置校验/端口
     // 监听）不残留快照，「未启动返回 nullopt」语义严格成立（code review 裁定）；
-    // 快照拷贝独立于上下文持有（context 构建后即 move 走规则表，快照不受影响）
-    impl.routeCfg = routeCfg;
+    // 快照为步骤 4.75 的副本（move 前的规则表完整快照——修复见步骤 4.75 注释）
+    impl.routeCfg = routeSnapshot;
     impl.running = true;
     impl.lastError = {};
     InfoL << "NexaLink server listening on tcp " << cfg.listenAddr << ":" << cfg.tcpPort
@@ -347,6 +357,65 @@ bool Engine::isRecordingEnabled() const {
 // 快照为 routeCfg 拷贝（start 时保存的解析结果，规则表已排序），GUI 路由页展示的单一数据源
 std::optional<RouteConfig> Engine::routeConfig() const {
     return m_impl->routeCfg;
+}
+
+// 路由规则整体写回：读取现有文档 → ordered_json 重建 rules → 整体校验 → ConfigWriter 原子写
+std::optional<ConfigFieldError> Engine::updateRoutes(const std::string& configDir,
+                                                     const std::vector<RouteRule>& rules) {
+    // 步骤 1：读取现有 routes.json（ordered_json 读入——groups/defaultAction/未知键及键序
+    // 原样保留；文件缺失/JSON 非法 → 与启动同语义报错，不写盘）
+    const std::string dir = configDir.empty() ? toolkit::exeDir() : configDir;
+    const std::string path = configFilePath(dir, "routes.json");
+    nlohmann::ordered_json doc;
+    if (auto err = loadJsonFile(path, doc)) {
+        return err;
+    }
+    // 步骤 2：以 ordered_json 重建 rules 数组（键序 priority/msgId/src/targets/enabled——
+    // 与启动校验字段顺序一致；msgId 归一为大写 0x 前缀十六进制（parseMsgId 兼容小写输入，
+    // 序列化统一大写与示例文件同形）；src 为 ANY（nullopt 或 "*"）时省略键（schema 可选）；
+    // enabled=true 省略（schema 缺省 true，ticket 23——与示例文件同形，false 才显式写出）
+    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+    for (const RouteRule& r : rules) {
+        nlohmann::ordered_json item;
+        item["priority"] = r.priority;
+        if (r.msgId.has_value()) {
+            // 大写 0x 前缀（4 位补零；与 config/routes.json 示例同形，读回 parseMsgId 兼容）
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "0x%04X", *r.msgId);
+            item["msgId"] = buf;
+        } else {
+            item["msgId"] = "*";
+        }
+        if (r.src.has_value() && *r.src != "*") {
+            item["src"] = *r.src;
+        }
+        item["targets"] = r.targets;
+        if (!r.enabled) {
+            item["enabled"] = false;
+        }
+        arr.push_back(std::move(item));
+    }
+    doc["rules"] = std::move(arr);
+    // 步骤 3：复用启动同一套校验链整体校验（validateRoutesConfig——控制区 ID 豁免
+    // fail-fast / msgId 格式 / 组存在性（groups 来自现有文档，未被编辑）/ 目标合法。
+    // groups/defaultAction 虽未被编辑，仍随文档整体重新确认——防手改文件引入错误
+    // 时保存流程不掩盖，与启动判定完全一致）
+    {
+        // 校验入参为普通 json（validateRoutesConfig 签名）；ordered_json → json 拷贝转换，
+        // 配置文档小，拷贝成本可忽略
+        const nlohmann::json plain = doc;
+        RouteConfig tmp;
+        if (auto err = validateRoutesConfig(plain, tmp)) {
+            return err;  // 校验失败不写盘：原文件与 .bak 均未改动
+        }
+    }
+    // 步骤 4：ConfigWriter 写回（.bak 备份 + 原子写；失败时原文件无损）
+    std::string error;
+    if (!writeJsonFileAtomic(path, doc, error)) {
+        return ConfigFieldError{"", error};
+    }
+    InfoL << "routes.json updated (" << rules.size() << " rules), restart to take effect";
+    return std::nullopt;
 }
 
 // 报文记录导出：未启动/无订阅 → 空快照回调；否则锁内拷贝过滤快照后在调用线程同步回调
