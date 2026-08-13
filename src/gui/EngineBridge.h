@@ -76,6 +76,16 @@ public:
     std::optional<nexalink::ConfigFieldError> saveRouteRules(
         const std::vector<nexalink::RouteRule>& rules);
 
+    // 服务器配置保存（服务器配置页「保存」/「恢复默认」按钮路径）：经引擎 API 校验 +
+    // 写回 server.json（.bak 备份 + 原子写 + 键序保持，重启生效——ADR 0004 不做热生效）。
+    // cfg: 编辑后的完整配置（页面表单组装：全部真实字段，spec：只展示真实字段——
+    // 认证开关/协议版本等幻影字段不在配置模型中）。
+    // 返回 nullopt = 写盘成功；否则为校验/写盘错误（field 定位到具体字段如
+    // "tcpPort" / "heartbeatTimeoutSec" / "log.level"，页面保存失败对话框 + 表单标红数据源；
+    // 校验失败不写盘：失败时磁盘文件未改动）。与运行状态无关（停止时亦可保存——恢复
+    // 默认后重启生效语义覆盖两种状态）
+    std::optional<nexalink::ConfigFieldError> saveServerConfig(const nexalink::ServerConfig& cfg);
+
     // 配置目录（--config-dir 覆盖；空 = 缺省 exe 同目录；页面启动成功读 server.json 的路径来源）
     QString configDir() const { return m_configDir; }
 

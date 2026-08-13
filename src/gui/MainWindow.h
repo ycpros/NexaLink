@@ -29,6 +29,7 @@ class LogsPage;
 class MonitorPage;
 class OverviewPage;
 class RoutesPage;
+class ServerConfigPage;
 
 // 管理控制台主窗口。
 // 线程安全：QWidget 及其子类仅允许 GUI 线程使用（Qt 控件线程约束）；
@@ -85,6 +86,7 @@ private:
     MonitorPage* m_monitor = nullptr;    // 消息监控页（ticket 21：hex 流式终端/过滤/暂停/清空）
     RoutesPage* m_routes = nullptr;      // 消息路由页（ticket 23：规则表五列 + 路由模型图，只读）
     LogsPage* m_logs = nullptr;          // 系统日志页（ticket 18：统一日志流/过滤/搜索）
+    ServerConfigPage* m_config = nullptr;  // 服务器配置页（ticket 25：全字段表单 + 写回重启生效）
 
     QLabel* m_pageTitle = nullptr;  // 顶栏页面标题（随导航切换）
     QLabel* m_crumbText = nullptr;  // 顶栏面包屑（本机 / 通信服务器 / 页面名）

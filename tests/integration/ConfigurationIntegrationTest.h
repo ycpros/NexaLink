@@ -36,6 +36,11 @@ private slots:
     void clientsMissingStillStarts();
     // 验收 4b：clients.json 非法 → fail-fast（配置错误纪律，结构化错误）
     void invalidClientsJsonFailsStart();
+    // 验收 5（ticket 25）：写回 → 重启 → 新配置生效——改端口后重启新端口监听、
+    // 旧端口不再监听；运行中写回不做热生效（ADR 0004，旧端口仍监听）
+    void serverConfigWriteBackTakesEffectAfterRestart();
+    // 验收 5b（ticket 25）：校验失败不写盘 → 重启后旧配置仍生效（无任何行为副作用）
+    void invalidServerConfigUpdateKeepsOldConfig();
 
 private:
     // 读取源码 config/ 示例配置（server.json 覆盖 tcp/udp 端口为探测值），写入临时目录并启动；

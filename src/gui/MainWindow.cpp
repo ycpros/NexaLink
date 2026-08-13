@@ -26,8 +26,8 @@
 #include "LogsPage.h"
 #include "MonitorPage.h"
 #include "OverviewPage.h"
-#include "PlaceholderPage.h"
 #include "RoutesPage.h"
+#include "ServerConfigPage.h"
 
 namespace {
 
@@ -49,12 +49,6 @@ const PageInfo kPages[] = {
     {"系统日志", ":/icons/logs.svg", "系统日志", "系统日志"},
     {"服务器配置", ":/icons/settings.svg", "服务器配置", "服务器配置"},
 };
-
-// 占位页交付说明（服务器配置；内容取自 spec 页面描述——
-// 页面随 25 填充，占位只说明页面将提供什么，不含未定案细节；
-// 消息监控页随 ticket 21 交付、消息路由页随 ticket 23 交付，不再是占位）
-const char kPlaceholderSettings[] =
-    "server.json 全字段表单（网络设置/会话与协议）与即时校验、保存写回重启生效——随 ticket 25 交付";
 
 }  // namespace
 
@@ -138,6 +132,11 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     connect(m_bridge, &EngineBridge::logLines,
             m_logs, &LogsPage::onLogLines);
 
+    // EngineBridge → ServerConfigPage: 服务器启动成功，重新加载磁盘配置（引擎已加载新配置
+    // ——页面显示权威值；未保存编辑随刷新丢弃，诚实语义）
+    connect(m_bridge, &EngineBridge::serverStarted,
+            m_config, &ServerConfigPage::onServerStarted);
+
     // ClientsPage → MainWindow: 断开结果状态栏反馈（命令反馈不静默吞错）
     connect(m_clients, &ClientsPage::statusMessage,
             this, [this](const QString& message) {
@@ -151,6 +150,12 @@ MainWindow::MainWindow(const QString& configDir, QWidget* parent)
     // RoutesPage → MainWindow: 规则保存结果状态栏反馈（成功/失败；与客户端页同模式——
     // 保存后重启生效提示落状态栏，命令反馈不静默吞错，ticket 24）
     connect(m_routes, &RoutesPage::statusMessage,
+            this, [this](const QString& message) {
+                statusBar()->showMessage(message, 5000);
+            });
+    // ServerConfigPage → MainWindow: 配置保存/恢复默认结果状态栏反馈（成功/失败；
+    // 与路由页同模式——命令反馈不静默吞错，ticket 25）
+    connect(m_config, &ServerConfigPage::statusMessage,
             this, [this](const QString& message) {
                 statusBar()->showMessage(message, 5000);
             });
@@ -284,10 +289,11 @@ void MainWindow::setupTopBar() {
     layout->addWidget(m_stopButton);
 }
 
-// 页面堆栈：六页与导航同序（总览/客户端管理/消息监控/消息路由/系统日志/服务器配置占位）。
-// 占位页（服务器配置）只呈现导航就位，随 25 替换为正式页面；
+// 页面堆栈：六页与导航同序（总览/客户端管理/消息监控/消息路由/系统日志/服务器配置）。
 // 消息监控页随 ticket 21 交付（hex 流式终端/过滤/暂停滚动/清空）、
-// 消息路由页随 ticket 23 交付（规则表五列 + 路由模型图，只读——编辑随 24）
+// 消息路由页随 ticket 23 交付（规则表五列 + 路由模型图，只读——编辑随 24）、
+// 服务器配置页随 ticket 25 交付（server.json 全字段表单 + 即时校验 + 写回重启生效 + 恢复默认）——
+// 六页全部为正式页面，PlaceholderPage 保留供未来新增页面使用
 void MainWindow::setupPages() {
     m_pages = new QStackedWidget(this);
     m_overview = new OverviewPage(m_configDir, m_pages);
@@ -300,9 +306,8 @@ void MainWindow::setupPages() {
     m_pages->addWidget(m_routes);
     m_logs = new LogsPage(m_pages);
     m_pages->addWidget(m_logs);
-    m_pages->addWidget(new PlaceholderPage(QStringLiteral(":/icons/settings.svg"),
-                                           QStringLiteral("服务器配置"),
-                                           QString::fromUtf8(kPlaceholderSettings), m_pages));
+    m_config = new ServerConfigPage(m_bridge, m_pages);
+    m_pages->addWidget(m_config);
 }
 
 // 导航切换：QStackedWidget 换页 + 顶栏标题/面包屑同步（kPages 与页面堆栈同序，

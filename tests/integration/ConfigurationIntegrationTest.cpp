@@ -21,6 +21,7 @@
 #include "Util/util.h"  // toolkit::exeDir（缺省配置目录断言）
 
 #include "config/ConfigPaths.h"           // configFilePath（与引擎同源的路径拼接）
+#include "config/ServerConfig.h"          // ServerConfig（updateServerConfig 入参构造，ticket 25）
 #include "integration/IntegrationTestUtils.h"  // 共享测试辅助（TCP 客户端/端口探测/日志收集）
 #include "protocol/MessageRegistry.h"     // lookupMessageName（监控显示名称断言）
 
@@ -228,4 +229,97 @@ void ConfigurationIntegrationTest::invalidClientsJsonFailsStart() {
     QVERIFY(!startEngineSimple());
     QCOMPARE(m_engine->lastStartError().kind, StartErrorKind::Config);
     QVERIFY(QString::fromStdString(m_engine->lastStartError().message).contains(QStringLiteral("clients.json")));
+}
+
+// ---- 验收 5（ticket 25）：写回 → 重启 → 新配置生效 ----
+
+// 构造服务器配置（探测端口 + 心跳加速——与 defaultServerConfig() 同口径，供 updateServerConfig 入参）
+static ServerConfig testServerConfig(quint16 tcpPort, quint16 udpPort,
+                                     uint32_t intervalSec = 1, uint32_t timeoutSec = 4) {
+    ServerConfig cfg;
+    cfg.listenAddr = "127.0.0.1";
+    cfg.tcpPort = tcpPort;
+    cfg.udpPort = udpPort;
+    cfg.workerThreads = 0;
+    cfg.maxConnections = 64;
+    cfg.heartbeatIntervalSec = intervalSec;
+    cfg.heartbeatTimeoutSec = timeoutSec;
+    cfg.maxPacketBytes = 8388608;
+    cfg.crcFailureKick = false;
+    cfg.parseFailureKickThreshold = 10;
+    cfg.messageLineRateLimit = 100;
+    return cfg;
+}
+
+// 完整运维路径（改配置 → 保存 → 重启 → 新配置生效，ADR 0004 不做热生效）：
+// 旧端口监听（TCP + UDP）→ updateServerConfig 写回新端口 → 运行中旧端口仍监听、
+// 新端口未监听（写回不热生效的可观测证据）→ 重启引擎 → 新端口监听（TCP 连接 +
+// UDP 注册应答）、旧端口不再监听——磁盘新配置经启动加载生效
+void ConfigurationIntegrationTest::serverConfigWriteBackTakesEffectAfterRestart() {
+    QVERIFY(startEngineSimple());  // 旧端口 m_tcpPort/m_udpPort 监听 + routes.json(SIM 组)
+    // 基线：旧端口可连接（TCP）
+    {
+        TcpTestClient probe;
+        QVERIFY(probe.connectTo(m_tcpPort));
+    }
+    // 探测新端口（与旧端口不同——空闲端口探测竞态极小，防御性循环排除重号）
+    quint16 newTcp = freeTcpPort();
+    quint16 newUdp = freeUdpPort();
+    while (newTcp == m_tcpPort) {
+        newTcp = freeTcpPort();
+    }
+    while (newUdp == m_udpPort) {
+        newUdp = freeUdpPort();
+    }
+    // 写回新端口（运行中保存——允许，不阻止；「重启后生效」语义弥合）
+    QVERIFY(!m_engine->updateServerConfig(configDirPath().toStdString(),
+                                          testServerConfig(newTcp, newUdp)).has_value());
+    // 运行中不做热生效（ADR 0004）：旧端口仍监听 + 新端口未监听
+    {
+        TcpTestClient oldPort;
+        QVERIFY(oldPort.connectTo(m_tcpPort));  // 旧端口监听未变
+        TcpTestClient newPort;
+        QVERIFY(!newPort.connectTo(newTcp, 1000));  // 新端口未监听（写回不热生效）
+    }
+    // 重启（stop + start 同配置目录——重启生效语义，ADR 0004）
+    m_engine->stop();
+    QVERIFY(m_engine->start(configDirPath().toStdString()));
+    // 新配置生效：新端口监听（TCP 连接建立）、旧端口不再监听（连接被拒）
+    {
+        TcpTestClient newPort;
+        QVERIFY(newPort.connectTo(newTcp));
+        TcpTestClient oldPort;
+        QVERIFY(!oldPort.connectTo(m_tcpPort, 1000));
+    }
+    // UDP 端口同断言（注册应答 = 监听中；无监听 → 无应答超时）
+    {
+        UdpTestClient newUdpClient;
+        QVERIFY(newUdpClient.bindAndTarget(newUdp));
+        QVERIFY(newUdpClient.registerClient("UDP-01", "SIM", ErrorCode::Ok));
+        UdpTestClient oldUdpClient;
+        QVERIFY(oldUdpClient.bindAndTarget(m_udpPort));
+        QVERIFY(!oldUdpClient.registerClient("UDP-02", "SIM", ErrorCode::Ok));
+    }
+}
+
+// 校验失败不写盘（ticket 25 验收：保存时校验失败不写盘，错误定位到具体字段）：
+// 断线阈值 < 心跳周期（跨字段校验）→ 返回错误（field = heartbeatTimeoutSec）→
+// 磁盘文件未改动 → 重启后旧配置仍生效（旧端口监听 + 心跳应答正常——无任何行为副作用）
+void ConfigurationIntegrationTest::invalidServerConfigUpdateKeepsOldConfig() {
+    QVERIFY(startEngineSimple());
+    // 非法配置：断线阈值 2s < 心跳周期 10s——一过周期即超时，心跳机制失效（校验链跨字段）
+    const auto err = m_engine->updateServerConfig(
+        configDirPath().toStdString(), testServerConfig(m_tcpPort, m_udpPort, 10, 2));
+    QVERIFY(err.has_value());
+    // 错误定位到具体字段（与启动校验同一校验链——GUI 保存失败对话框 + 表单标红数据源；
+    // reason 引用对侧字段名 heartbeatIntervalSec，定位语义与校验链一致）
+    QCOMPARE(QString::fromStdString(err->field), QStringLiteral("heartbeatTimeoutSec"));
+    QVERIFY(QString::fromStdString(err->reason).contains(QStringLiteral("heartbeatIntervalSec")));
+    // 校验失败不写盘：磁盘未改动 → 重启后旧配置仍生效（旧端口监听 + 心跳应答正常）
+    m_engine->stop();
+    QVERIFY(m_engine->start(configDirPath().toStdString()));
+    TcpTestClient client;
+    QVERIFY(client.connectTo(m_tcpPort));
+    QVERIFY(client.registerClient("SIM-01", "SIM", ErrorCode::Ok));
+    QVERIFY(client.sendHeartbeat());  // 旧配置（心跳 1s/阈值 4s）正常应答
 }

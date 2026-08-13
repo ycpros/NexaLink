@@ -418,6 +418,67 @@ std::optional<ConfigFieldError> Engine::updateRoutes(const std::string& configDi
     return std::nullopt;
 }
 
+// 服务器配置整体写回：读现有文档更新值（键序保持）→ 复用启动校验链整体校验 → ConfigWriter 原子写
+std::optional<ConfigFieldError> Engine::updateServerConfig(const std::string& configDir,
+                                                           const ServerConfig& cfg) {
+    const std::string dir = configDir.empty() ? toolkit::exeDir() : configDir;
+    const std::string path = configFilePath(dir, "server.json");
+    // 步骤 1：读取现有 server.json（ordered_json 读入——键序保持的前提：逐字段更新值后
+    // 已存在键保持原位置；文件缺失/JSON 语法非法 → 从零构造规范文档——配置文件损坏时
+    // 仍可经 GUI 保存修复（写回以表单值为准，免手编 JSON 承诺，ticket 25 验收）
+    nlohmann::ordered_json doc;
+    const bool readOk = !loadJsonFile(path, doc).has_value();
+    if (!readOk) {
+        doc = nlohmann::ordered_json::object();
+    }
+    // 步骤 2：逐字段更新值（赋值顺序 = 规范键序：与 config/server.json 全字段示例一致；
+    // 已存在键保持原位置，缺失键按赋值顺序追加末尾；未知键（如手加注释字段）原样保留——
+    // 写回不丢内容哲学，同 updateRoutes 的 customNote 语义）
+    doc["listenAddr"] = cfg.listenAddr;
+    doc["tcpPort"] = cfg.tcpPort;
+    doc["udpPort"] = cfg.udpPort;
+    doc["workerThreads"] = cfg.workerThreads;
+    doc["maxConnections"] = cfg.maxConnections;
+    doc["heartbeatIntervalSec"] = cfg.heartbeatIntervalSec;
+    doc["heartbeatTimeoutSec"] = cfg.heartbeatTimeoutSec;
+    doc["maxPacketBytes"] = cfg.maxPacketBytes;
+    doc["crcFailureKick"] = cfg.crcFailureKick;
+    doc["parseFailureKickThreshold"] = cfg.parseFailureKickThreshold;
+    doc["messageLineRateLimit"] = cfg.messageLineRateLimit;
+    doc["recordMessagePayload"] = cfg.recordMessagePayload;
+    // log 段（嵌套对象；缺失时 operator[] 隐式创建，键序 level/fileMaxSizeMB/fileMaxCount
+    // 与示例文件一致；半截段（缺滚动参数）由校验链拦截——fail-fast 不写盘）。
+    // 现有 log 值类型损坏（字符串/数字/数组——如手改 "log": "info"）：先重建为对象再
+    // 逐项赋值——否则 operator[] 嵌套访问非对象抛 json::type_error 未捕获（崩溃），
+    // 与「配置文件损坏仍可经 GUI 保存修复」承诺相悖（加载容忍与保存修复必须对称）
+    if (doc.contains("log") && !doc["log"].is_object()) {
+        doc["log"] = nlohmann::ordered_json::object();
+    }
+    doc["log"]["level"] = cfg.logLevel;
+    doc["log"]["fileMaxSizeMB"] = cfg.logFileMaxSizeMB;
+    doc["log"]["fileMaxCount"] = cfg.logFileMaxCount;
+    // 步骤 3：复用启动同一套校验链整体校验（validateServerConfig——loadServerConfig 拆分的
+    // 纯校验函数：端口范围/线程数/布尔/整数/断线阈值 ≥ 心跳周期/日志级别枚举。
+    // 与 updateRoutes 同语义：保存判定与启动判定完全一致——手改文件引入的错误在保存时
+    // 不掩盖；校验失败不写盘：原文件与 .bak 均未改动）
+    {
+        // 校验入参为普通 json（validateServerConfig 签名）；ordered_json → json 拷贝转换，
+        // 配置文档小，拷贝成本可忽略
+        const nlohmann::json plain = doc;
+        ServerConfig tmp;
+        if (auto err = validateServerConfig(plain, tmp)) {
+            return err;  // 校验失败不写盘：原文件与 .bak 均未改动
+        }
+    }
+    // 步骤 4：ConfigWriter 写回（.bak 备份 + 原子写；失败时原文件无损）
+    std::string error;
+    if (!writeJsonFileAtomic(path, doc, error)) {
+        return ConfigFieldError{"", error};
+    }
+    InfoL << "server.json updated, restart to take effect";
+    return std::nullopt;
+}
+
 // 报文记录导出：未启动/无订阅 → 空快照回调；否则锁内拷贝过滤快照后在调用线程同步回调
 //（回调式返回，spec：按过滤条件取环形缓冲快照——GUI 格式化写文件；回调不持引擎锁——
 // 快照为独立拷贝，锁在 exportSnapshot 返回前已释放）

@@ -95,6 +95,14 @@ std::optional<nexalink::ConfigFieldError> EngineBridge::saveRouteRules(
     return m_engine.updateRoutes(m_configDir.toStdString(), rules);
 }
 
+// 服务器配置保存：经引擎 API 校验 + 写回（GUI 线程调用；失败返回定位错误——页面弹框 +
+// 表单标红数据源。引擎侧封装（updateServerConfig）已保证：校验复用启动校验链
+//（validateServerConfig）、失败不写盘、.bak 备份 + 原子写、损坏文件从零构造）
+std::optional<nexalink::ConfigFieldError> EngineBridge::saveServerConfig(
+    const nexalink::ServerConfig& cfg) {
+    return m_engine.updateServerConfig(m_configDir.toStdString(), cfg);
+}
+
 bool EngineBridge::isRunning() const {
     return m_running;
 }

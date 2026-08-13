@@ -30,7 +30,7 @@ Status: complete — 全部 8 个 tickets 已解决，可交给 /to-spec
 - **心跳与断线** — 客户端主动心跳：专用控制消息，周期 3s、超时阈值 10s（原型值）；超时 → WARN 日志（如「heartbeat delay 1820ms」）→ 达阈值断开并广播会话事件；TCP 断开经 onError 清理，UDP 由服务器超时回收
 - **线程边界** — Qt 信号槽 queued connection + 引擎侧聚合限速：Session 回调（poller 线程）内 emit 信号自动投递 GUI 线程；高频流先在引擎侧聚合（统计 1s 一次、消息行限速）防 GUI 洪水；GUI→引擎用 EventPoller::async 投递回 poller 线程执行，引擎状态只在 poller 线程变更（无锁）
 - **注册与分组** — 任意 ID + 分组自报校验：注册消息自报分组，组名须存在于配置的组列表否则拒绝注册；分组是路由规则「来源/目标」匹配的数据源
-- **配置管理** — JSON 三文件：`server.json`（监听地址/端口/线程/心跳参数/日志）、`clients.json`（预置客户端元数据）、`routes.json`（路由规则表 + 组列表）；Qt QJsonDocument 解析；启动时加载、重启生效；配置页只读展示
+- **配置管理** — JSON 三文件：`server.json`（监听地址/端口/线程/心跳参数/日志）、`clients.json`（预置客户端元数据）、`routes.json`（路由规则表 + 组列表）；Qt QJsonDocument 解析；启动时加载、重启生效；服务器配置页/消息路由页在线编辑（保存经引擎 config 模块整体校验 + ConfigWriter 写回——ordered_json 键序保持 + .bak 备份 + 原子写，重启生效，ADR 0004 不做热生效）；引擎侧 validateServerConfig/validateRoutesConfig 拆出（启动与保存单一一处校验链）
 - **日志架构** — ZLToolKit 异步 logger 三路输出：滚动文件（按大小/日期）、控制台、GUI 日志页（Channel → Qt 信号 queued 到 GUI 线程，日志页环形缓冲限行数 + 级别过滤 GUI 侧做）；ZLToolKit 库日志与应用日志统一进同一 logger
 - **库隔离** — 直接继承 Session/TcpServer 模板 + 薄胶水层：业务逻辑集中在独立模块（Router / Registry / Stats），网络回调只做转发；ZLToolKit 类型只出现在 engine 库内部，不泄漏到 GUI；为测试边界和 CMake 结构提供依据
 - **测试边界** — 单元（帧编解码/路由匹配/注册状态机纯逻辑测试）+ 集成（真 TCP/UDP 服务器 + 测试客户端跑注册/心跳/路由/断线全流程）+ 模拟客户端工具 `tx_cli`（命令行，可发任意帧/注册/心跳/模拟断线，同时服务测试和现场调试）；参考 ZLToolKit tests/ 风格

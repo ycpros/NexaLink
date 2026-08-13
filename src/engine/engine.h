@@ -14,7 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "router/RuleMatcher.h"  // RouteConfig（routeConfig 查询返回类型——GUI 路由页数据源）
+#include "config/ServerConfig.h"  // ServerConfig / ConfigFieldError（updateServerConfig 入参与错误返回）
+#include "router/RuleMatcher.h"   // RouteConfig（routeConfig 查询返回类型——GUI 路由页数据源）
 
 namespace nexalink {
 
@@ -294,6 +295,27 @@ public:
     // 线程安全：GUI 保存路径单线程调用；与 start/stop 竞态由调用方保证（同 kickClient 语义）。
     std::optional<ConfigFieldError> updateRoutes(const std::string& configDir,
                                                  const std::vector<RouteRule>& rules);
+
+    // 服务器配置整体写回（ticket 25：服务器配置页在线编辑写回 server.json，重启生效——
+    // ADR 0004 不做热生效）。
+    // configDir: 配置目录（与 start 同语义：空 = 可执行文件同目录）；cfg: 编辑后的完整
+    // 服务器配置（GUI 表单组装：全部真实字段，spec：只展示真实字段——认证开关/协议版本
+    // 等幻影字段不在配置模型中）。
+    // 流程：读取现有 server.json 并逐字段更新值（ordered_json 键序保持——已存在键保持
+    // 原位置，缺失键按规范顺序追加，未知键保留：写回不丢内容哲学，同 updateRoutes）→
+    // 复用启动同一套校验链整体校验（validateServerConfig：端口范围/线程数/布尔/整数/
+    // 断线阈值 ≥ 心跳周期/日志级别枚举）→ 通过后 ConfigWriter 写回（.bak 备份 + 原子写）。
+    // 读取失败（文件缺失/JSON 语法非法）时从零构造规范文档（键序与示例文件一致）——
+    // 配置文件损坏时仍可经 GUI 保存修复（免手编 JSON 承诺：写回以表单值为准）。
+    // 返回 nullopt = 写盘成功（含备份）；否则校验/写盘错误（field 定位到具体字段如
+    // "tcpPort" / "heartbeatTimeoutSec" / "log.level"，reason 中文——GUI 保存失败对话框
+    // 数据源；field 为空 = 文件级错误（写盘失败））。校验失败不写盘：返回错误时原文件
+    // 与 .bak 均未改动。
+    // 与运行状态无关（停止时亦可保存——文件层操作；「重启后生效」语义天然覆盖两种状态；
+    // 运行中写回后引擎运行态不变，界面以「重启后生效」提示弥合，ADR 0004）。
+    // 线程安全：GUI 保存路径单线程调用；与 start/stop 竞态由调用方保证（同 kickClient 语义）。
+    std::optional<ConfigFieldError> updateServerConfig(const std::string& configDir,
+                                                       const ServerConfig& cfg);
 
     // 最近一次 start 的失败详情（start 返回 false 后读取；成功后重置为 None）
     const StartError& lastStartError() const;

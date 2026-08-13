@@ -12,7 +12,8 @@ set(CMAKE_AUTORCC ON)
 # ticket 18 新增（ClientsPage 客户端管理页 / ClientsPageModel 表格模型与过滤代理 / LogsPage 系统日志页）；
 # ticket 20 新增（PlaceholderPage 占位页——消息路由/服务器配置两页占位）；
 # ticket 21 新增（MessageTerminal 彩色标签终端共用组件 / MonitorPage 消息监控页）；
-# ticket 23 新增（RoutesPage 消息路由页 / RoutesTableModel 规则表模型——只读五列 + 禁用行标灰）
+# ticket 23 新增（RoutesPage 消息路由页 / RoutesTableModel 规则表模型——只读五列 + 禁用行标灰）；
+# ticket 25 新增（ServerConfigPage 服务器配置页——server.json 全字段表单 + 即时校验 + 写回重启生效）
 add_executable(nexalink_gui WIN32
     main.cpp
     MainWindow.cpp
@@ -39,6 +40,8 @@ add_executable(nexalink_gui WIN32
     RoutesTableModel.h
     RuleEditDialog.cpp
     RuleEditDialog.h
+    ServerConfigPage.cpp
+    ServerConfigPage.h
     StatCard.cpp
     StatCard.h
     TrafficChart.cpp

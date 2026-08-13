@@ -1,6 +1,6 @@
 /**
  * @file ServerConfig.cpp
- * @brief server.json / routes.json 加载与校验实现（nlohmann/json，vendored）。
+ * @brief server.json 加载与校验实现：validateServerConfig（纯校验）+ loadServerConfig（文件加载）。
  *
  * @project NexaLink Server
  */
@@ -67,12 +67,10 @@ std::optional<ConfigFieldError> readString(const nlohmann::json& j, const char* 
 
 }  // namespace
 
-// 加载并校验 server.json：全部字段先读取后集中校验，缺任一必需字段即 fail-fast 返回首个错误
-std::optional<ConfigFieldError> loadServerConfig(const std::string& path, ServerConfig& out) {
-    nlohmann::json j;
-    if (auto err = loadJsonFile(path, j)) {
-        return err;
-    }
+// 校验 server.json 文档：全部字段先读取后集中校验，缺任一必需字段即 fail-fast 返回首个错误。
+// 纯校验（无文件 IO）——启动路径（loadServerConfig）与保存写回路径（Engine::updateServerConfig）
+// 共用同一套校验链，两份路径对同一文档的判定永不漂移（ticket 25，RuleMatcher 同模式）
+std::optional<ConfigFieldError> validateServerConfig(const nlohmann::json& j, ServerConfig& out) {
     if (!j.is_object()) {
         return ConfigFieldError{"", "顶层应为 JSON 对象"};
     }
@@ -137,7 +135,7 @@ std::optional<ConfigFieldError> loadServerConfig(const std::string& path, Server
             return ConfigFieldError{"log.level", "类型错误：应为字符串"};
         }
         const std::string level = j["log"]["level"].get<std::string>();
-        static const char* const kLogLevels[] = {"trace", "debug", "info", "warn", "error", "fatal"};
+        // 级别白名单（kLogLevels 单一来源——头文件 inline 数组，GUI 组合框共用，ticket 25）
         if (std::find(std::begin(kLogLevels), std::end(kLogLevels), level) == std::end(kLogLevels)) {
             return ConfigFieldError{"log.level", "取值范围错误：应为 trace/debug/info/warn/error/fatal"};
         }
@@ -150,6 +148,15 @@ std::optional<ConfigFieldError> loadServerConfig(const std::string& path, Server
         }
     }
     return std::nullopt;
+}
+
+// 加载并校验 server.json：文件读取（含 JSON 语法检查）→ 同一套校验链（fail-fast 首个错误）
+std::optional<ConfigFieldError> loadServerConfig(const std::string& path, ServerConfig& out) {
+    nlohmann::json j;
+    if (auto err = loadJsonFile(path, j)) {
+        return err;
+    }
+    return validateServerConfig(j, out);
 }
 
 }  // namespace nexalink

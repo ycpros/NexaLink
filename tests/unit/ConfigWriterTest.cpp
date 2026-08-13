@@ -14,7 +14,8 @@
 
 #include "config/ConfigWriter.h"  // writeJsonFileAtomic（写回原语）
 #include "config/JsonFileLoader.h"  // loadJsonFile（写回结果读回断言——ordered_json 键序保持验证）
-#include "engine.h"               // Engine（updateRoutes——校验失败不写盘 + 文档保持）
+#include "config/ServerConfig.h"  // ServerConfig / loadServerConfig（恢复默认读回断言——ticket 25）
+#include "engine.h"               // Engine（updateRoutes/updateServerConfig——校验失败不写盘 + 文档保持）
 #include "router/RuleMatcher.h"   // RouteRule（updateRoutes 入参构造）
 
 using namespace nexalink;
@@ -245,4 +246,184 @@ void ConfigWriterTest::updateRoutesValidWritesFile() {
     // .bak 备份生成（内容 = 写回前旧文档——备份完整可回滚）
     QVERIFY(QFile::exists(path + QStringLiteral(".bak")));
     QVERIFY(readText(path + QStringLiteral(".bak")).contains("rules\": []"));
+}
+
+// ---- ticket 25：Engine::updateServerConfig 写回路径 ----
+
+// 构造服务器配置（显式赋值替代聚合初始化——与 makeRule 同模式；未覆盖字段保持默认值）
+static ServerConfig makeServerConfig(uint16_t tcpPort, uint16_t udpPort,
+                                     uint32_t heartbeatIntervalSec = 3,
+                                     uint32_t heartbeatTimeoutSec = 10) {
+    ServerConfig cfg;
+    cfg.listenAddr = "127.0.0.1";
+    cfg.tcpPort = tcpPort;
+    cfg.udpPort = udpPort;
+    cfg.heartbeatIntervalSec = heartbeatIntervalSec;
+    cfg.heartbeatTimeoutSec = heartbeatTimeoutSec;
+    return cfg;
+}
+
+// 断言配置与内置默认值全字段一致（恢复默认验收：读回 == ServerConfig{} 全部默认字段，
+// 含 log 段默认——server.json 全字段对应）
+static void expectDefaultConfig(const ServerConfig& cfg) {
+    const ServerConfig d;  // 内置默认值（单一来源）
+    QCOMPARE(cfg.listenAddr, d.listenAddr);
+    QCOMPARE(cfg.tcpPort, d.tcpPort);
+    QCOMPARE(cfg.udpPort, d.udpPort);
+    QCOMPARE(cfg.workerThreads, d.workerThreads);
+    QCOMPARE(cfg.maxConnections, d.maxConnections);
+    QCOMPARE(cfg.heartbeatIntervalSec, d.heartbeatIntervalSec);
+    QCOMPARE(cfg.heartbeatTimeoutSec, d.heartbeatTimeoutSec);
+    QCOMPARE(cfg.maxPacketBytes, d.maxPacketBytes);
+    QCOMPARE(cfg.crcFailureKick, d.crcFailureKick);
+    QCOMPARE(cfg.parseFailureKickThreshold, d.parseFailureKickThreshold);
+    QCOMPARE(cfg.messageLineRateLimit, d.messageLineRateLimit);
+    QCOMPARE(cfg.recordMessagePayload, d.recordMessagePayload);
+    QCOMPARE(QString::fromStdString(cfg.logLevel), QString::fromStdString(d.logLevel));
+    QCOMPARE(cfg.logFileMaxSizeMB, d.logFileMaxSizeMB);
+    QCOMPARE(cfg.logFileMaxCount, d.logFileMaxCount);
+}
+
+// 恢复默认（ticket 25 验收：恢复默认序列化与内置默认值一致）：现有文件为非默认值
+//（端口/日志级别/报文记录开关均偏离）→ updateServerConfig(dir, ServerConfig{}) →
+// 写盘后 loadServerConfig 读回全字段 == 内置默认值（含 log 段：info/128/30）
+void ConfigWriterTest::serverConfigRestoreDefaultWritesDefaults() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.path() + QStringLiteral("/server.json");
+    // 现有文件：非默认值（端口偏离 / 心跳加速 / 报文记录开启 / 日志级别 warn + 滚动参数偏离）
+    writeText(path, QByteArrayLiteral(R"({
+        "listenAddr": "127.0.0.1", "tcpPort": 9100, "udpPort": 9101,
+        "workerThreads": 4, "maxConnections": 128, "heartbeatIntervalSec": 5,
+        "heartbeatTimeoutSec": 20, "maxPacketBytes": 1048576, "crcFailureKick": true,
+        "parseFailureKickThreshold": 5, "messageLineRateLimit": 50,
+        "recordMessagePayload": true,
+        "log": {"level": "warn", "fileMaxSizeMB": 64, "fileMaxCount": 10}})"));
+    Engine engine;
+    // 恢复默认 = 写回内置默认值（ServerConfig{}——GUI「恢复默认」按钮的引擎侧路径）
+    QVERIFY(!engine.updateServerConfig(dir.path().toStdString(), ServerConfig{}).has_value());
+    // 读回全字段断言：与内置默认值一致（log 段含级别与滚动参数——ticket 25 恢复默认验收）
+    ServerConfig back;
+    QVERIFY(!loadServerConfig(path.toStdString(), back).has_value());
+    expectDefaultConfig(back);
+}
+
+// 校验失败不写盘（ticket 25 验收：保存时校验失败不写盘，错误定位到具体字段）：
+// 断线阈值 < 心跳周期（跨字段校验——启动校验链同判）→ 返回错误（field = heartbeatTimeoutSec）
+// → 磁盘文件未改动、无 .bak 新备份（保存失败无任何磁盘副作用）
+void ConfigWriterTest::serverConfigRejectsInvalid() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.path() + QStringLiteral("/server.json");
+    // 现有文档：合法配置（心跳 10s / 阈值 20s——与非法入参的失配对比）
+    const QByteArray original = QByteArrayLiteral(R"({
+        "listenAddr": "127.0.0.1", "tcpPort": 9100, "udpPort": 9101,
+        "workerThreads": 0, "maxConnections": 64, "heartbeatIntervalSec": 10,
+        "heartbeatTimeoutSec": 20, "maxPacketBytes": 8388608, "crcFailureKick": false,
+        "parseFailureKickThreshold": 10, "messageLineRateLimit": 100,
+        "recordMessagePayload": false,
+        "log": {"level": "info", "fileMaxSizeMB": 128, "fileMaxCount": 30}})");
+    writeText(path, original);
+    Engine engine;
+    // 非法配置：断线阈值 2s < 心跳周期 10s——一过周期即超时，心跳机制失效（校验链跨字段）
+    const auto err = engine.updateServerConfig(dir.path().toStdString(),
+                                               makeServerConfig(9100, 9101, 10, 2));
+    QVERIFY(err.has_value());
+    // 错误定位到具体字段（GUI 保存失败对话框 + 表单标红数据源；与启动校验同一校验链——
+    // reason 引用对侧字段名 heartbeatIntervalSec，定位语义与校验链一致）
+    QCOMPARE(QString::fromStdString(err->field), QStringLiteral("heartbeatTimeoutSec"));
+    QVERIFY(QString::fromStdString(err->reason).contains(QStringLiteral("heartbeatIntervalSec")));
+    // 不写盘：原文件逐字节未改动 + 无 .bak 产生（校验失败不写盘，ticket 25 验收）
+    QCOMPARE(readText(path), original);
+    QVERIFY(!QFile::exists(path + QStringLiteral(".bak")));
+}
+
+// 文档保持：未知键保留、键序保持（已存在键原位置）+ 损坏文件从零构造修复
+void ConfigWriterTest::serverConfigPreservesDocument() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.path() + QStringLiteral("/server.json");
+    // 现有文档：自定义键序 + 未知键（验证写回不丢内容）+ 缺字段（缺 workerThreads 等——
+    // 写回补齐）；log 段半截（缺 fileMaxCount——写回补齐，与示例文件同形）
+    writeText(path, QByteArrayLiteral(R"({
+        "maxConnections": 64, "tcpPort": 9100, "listenAddr": "127.0.0.1",
+        "customNote": "keep me", "log": {"level": "warn", "fileMaxSizeMB": 64},
+        "udpPort": 9101})"));
+    Engine engine;
+    // 更新 tcpPort + 心跳加速（其余字段默认值写回补齐）
+    QVERIFY(!engine.updateServerConfig(dir.path().toStdString(),
+                                       makeServerConfig(9200, 9101)).has_value());
+    // 读回断言：未知键保留 + 已存在键序保持（maxConnections → tcpPort → listenAddr →
+    // customNote → log → udpPort 原序不变，缺失键按规范顺序追加末尾）
+    nlohmann::ordered_json back;
+    QVERIFY(readOrdered(path, back));
+    QCOMPARE(back["customNote"].get<std::string>(), std::string("keep me"));
+    std::vector<std::string> keys;
+    for (auto it = back.begin(); it != back.end(); ++it) {
+        keys.push_back(it.key());
+    }
+    QCOMPARE(QString::fromStdString(keys[0]), QStringLiteral("maxConnections"));
+    QCOMPARE(QString::fromStdString(keys[1]), QStringLiteral("tcpPort"));
+    QCOMPARE(QString::fromStdString(keys[2]), QStringLiteral("listenAddr"));
+    QCOMPARE(QString::fromStdString(keys[3]), QStringLiteral("customNote"));
+    QCOMPARE(QString::fromStdString(keys[4]), QStringLiteral("log"));
+    QCOMPARE(QString::fromStdString(keys[5]), QStringLiteral("udpPort"));
+    // log 段内部键序保持（level → fileMaxSizeMB → fileMaxCount 补齐追加）；
+    // 值以表单为准（updateServerConfig 语义：写回以表单值为准——makeServerConfig 的
+    // logLevel/fileMaxSizeMB 为默认 info/128，覆盖文件原值 warn/64）
+    QCOMPARE(back["log"]["level"].get<std::string>(), std::string("info"));
+    QCOMPARE(back["log"]["fileMaxSizeMB"].get<int>(), 128);
+    QCOMPARE(back["log"]["fileMaxCount"].get<int>(), 30);  // 缺失键补齐为默认值
+    QCOMPARE(back["tcpPort"].get<int>(), 9200);            // 值更新生效
+
+    // 损坏文件从零构造修复（免手编 JSON 承诺：配置文件 JSON 语法非法时仍可经保存修复——
+    // 写回以表单值为准，规范键序与示例文件一致；updateServerConfig 固定操作 server.json，
+    // 覆盖写坏后经保存重建）
+    writeText(path, QByteArrayLiteral(R"({"tcpPort": )"));  // JSON 语法非法（截断）
+    QVERIFY(!engine.updateServerConfig(dir.path().toStdString(),
+                                       makeServerConfig(9300, 9301)).has_value());
+    // 修复产物可被启动校验链读回（loadServerConfig 同一链路——写回产物自洽）
+    ServerConfig fixed;
+    QVERIFY(!loadServerConfig(path.toStdString(), fixed).has_value());
+    QCOMPARE(fixed.tcpPort, uint16_t(9300));
+    QCOMPARE(fixed.udpPort, uint16_t(9301));
+
+    // log 段类型损坏（字符串而非对象——手改 "log": "info"）：写回不崩溃（type_error 302
+    // 曾导致进程终止——operator[] 嵌套访问非对象，code review 发现；修复 = 非对象重建为
+    // 对象再赋值）——log 段按表单值重建，修复产物可读回
+    writeText(path, QByteArrayLiteral(R"({"tcpPort": 9000, "udpPort": 9001, "log": "info"})"));
+    QVERIFY(!engine.updateServerConfig(dir.path().toStdString(),
+                                       makeServerConfig(9400, 9401)).has_value());
+    ServerConfig logFixed;
+    QVERIFY(!loadServerConfig(path.toStdString(), logFixed).has_value());
+    QCOMPARE(logFixed.tcpPort, uint16_t(9400));
+    QCOMPARE(QString::fromStdString(logFixed.logLevel), QStringLiteral("info"));  // 表单默认级别
+    QCOMPARE(logFixed.logFileMaxSizeMB, uint32_t(128));  // 重建后滚动参数为表单默认值
+}
+
+// 合法写盘：写盘成功 + .bak 备份生成（备份 = 写回前旧内容，完整写回链路——与
+// updateRoutesValidWritesFile 同模式）
+void ConfigWriterTest::serverConfigValidWritesFile() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.path() + QStringLiteral("/server.json");
+    const QByteArray original = QByteArrayLiteral(R"({
+        "listenAddr": "127.0.0.1", "tcpPort": 9100, "udpPort": 9101,
+        "workerThreads": 0, "maxConnections": 64, "heartbeatIntervalSec": 3,
+        "heartbeatTimeoutSec": 10, "maxPacketBytes": 8388608, "crcFailureKick": false,
+        "parseFailureKickThreshold": 10, "messageLineRateLimit": 100,
+        "recordMessagePayload": false,
+        "log": {"level": "info", "fileMaxSizeMB": 128, "fileMaxCount": 30}})");
+    writeText(path, original);
+    Engine engine;
+    QVERIFY(!engine.updateServerConfig(dir.path().toStdString(),
+                                       makeServerConfig(9200, 9201)).has_value());
+    // 写盘成功：新配置可被启动校验链读回（loadServerConfig 同一链路——写回产物自洽）
+    ServerConfig back;
+    QVERIFY(!loadServerConfig(path.toStdString(), back).has_value());
+    QCOMPARE(back.tcpPort, uint16_t(9200));
+    QCOMPARE(back.udpPort, uint16_t(9201));
+    // .bak 备份生成（内容 = 写回前旧文档——备份完整可回滚）
+    QVERIFY(QFile::exists(path + QStringLiteral(".bak")));
+    QCOMPARE(readText(path + QStringLiteral(".bak")), original);
 }
