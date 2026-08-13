@@ -219,10 +219,14 @@ void MonitorPage::appendToTerminal(const MonitorLine& line) {
 // 步骤 4：勾选框「含完整报文 hex」（缺省勾选）→ 写 CSV 元数据 + 可选 hex 原文文件；
 // 步骤 5：状态栏反馈（导出条数 + 路径；命令反馈不静默吞错）
 void MonitorPage::onExportClicked() {
-    // 步骤 1：CSV 保存路径（缺省文件名带时间戳——导出文件可辨识；取消 = 中止导出）
+    // 步骤 1：CSV 保存路径（缺省文件名带时间戳——导出文件可辨识；取消 = 中止导出）。
+    // DontUseNativeDialog（Qt 对话框替代 Windows XAML 对话框）：UIA 自动化验收需驱动保存
+    // 流程——Win11 XAML 保存对话框在本机五路输入（Invoke/ENTER/SPACE/真实鼠标/SendMessage）
+    // 全灭不可驱动（ticket 22 验收补测调试），Qt 对话框为标准控件全可控；暗色主题下
+    // 视觉与整体一致（Fusion palette 统一）
     const QString csvPath = QFileDialog::getSaveFileName(
         this, QStringLiteral("导出报文记录 CSV"), QString(),
-        QStringLiteral("CSV 文件 (*.csv)"));
+        QStringLiteral("CSV 文件 (*.csv)"), nullptr, QFileDialog::DontUseNativeDialog);
     if (csvPath.isEmpty()) {
         return;  // 用户取消：不提示（对话框取消是正常操作路径）
     }

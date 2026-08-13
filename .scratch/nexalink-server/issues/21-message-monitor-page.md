@@ -4,7 +4,7 @@
 
 **Blocked by:** 20 — 导航骨架重构与既有页对齐
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] 集成测试：消息行事件含 direction/timestampMs/截断 hex + 省略标记；解析失败产生 SYS 事件行
 - [x] UIA：监控页实时 hex 流（方向标签/时间戳/Msg/Seq/Len/截断 hex）、过滤正确生效、暂停滚动与清空正确
